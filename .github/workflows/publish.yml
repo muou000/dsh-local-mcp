@@ -47,6 +47,9 @@ jobs:
         run: node scripts/verify-release.mjs
       - name: Verify downloaded package against tagged source
         run: node scripts/check-tarball.mjs
+      - name: Publish with npm trusted publishing
+        if: vars.NPM_USE_OIDC == 'true'
+        run: npm publish artifacts/*.tgz --access public --provenance --ignore-scripts --tag '${{ steps.release.outputs.dist-tag }}'
       - name: Publish with bootstrap token
         if: vars.NPM_USE_OIDC != 'true'
         env:
