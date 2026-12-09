@@ -34,7 +34,8 @@ jobs:
           node-version: '24'
           check-latest: true
           package-manager-cache: false
-      # Runtime and tests use only Node built-ins; no dependency install is needed.
+      - name: Install locked development dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Validate package and JavaScript
         run: npm run check
       - name: Run unit tests
