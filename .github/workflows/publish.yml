@@ -49,7 +49,7 @@ jobs:
         run: node scripts/check-tarball.mjs
       - name: Publish with npm trusted publishing
         if: vars.NPM_USE_OIDC == 'true'
-        run: npm publish artifacts/*.tgz --access public --provenance --ignore-scripts --tag '${{ steps.release.outputs.dist-tag }}'
+        run: npm publish ./artifacts/*.tgz --access public --provenance --ignore-scripts --tag '${{ steps.release.outputs.dist-tag }}'
       - name: Publish with bootstrap token
         if: vars.NPM_USE_OIDC != 'true'
         env:
@@ -59,4 +59,4 @@ jobs:
             echo "::error::Set the NPM_TOKEN repository secret for bootstrap, or configure the npm trusted publisher and set NPM_USE_OIDC=true. See docs/PUBLISHING.md."
             exit 1
           fi
-          npm publish artifacts/*.tgz --access public --provenance --ignore-scripts --tag '${{ steps.release.outputs.dist-tag }}'
+          npm publish ./artifacts/*.tgz --access public --provenance --ignore-scripts --tag '${{ steps.release.outputs.dist-tag }}'
