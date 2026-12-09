@@ -1,0 +1,5 @@
+- insert:
+    - id: local-project-mcp
+      name: '@muou000/dsh-local-mcp'
+      config:
+        trustedRoots: []

@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "project-files": {
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "cwd": ".",
+      "env": {}
+    },
+    "project-api": {
+      "transport": "streamable-http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${credential:PROJECT_API_TOKEN}"
+      },
+      "enabled": false
+    }
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "@muou000/dsh-local-mcp",
+  "version": "0.2.0",
+  "description": "Visual management of global and workspace MCP servers with isolated project connections.",
+  "type": "module",
+  "license": "MIT",
+  "author": "muou000",
+  "repository": { "type": "git", "url": "git+https://github.com/muou000/dsh-local-mcp.git" },
+  "homepage": "https://github.com/muou000/dsh-local-mcp#readme",
+  "bugs": { "url": "https://github.com/muou000/dsh-local-mcp/issues" },
+  "keywords": ["deepseek-harness", "dsh", "mcp", "workspace", "plugin"],
+  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "runtime.js", "controller.js", "config.js", "management.js", "management-host.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md", "LICENSE", "examples"],
+  "scripts": {
+    "check": "node scripts/check-package.mjs && node scripts/check-workflows.mjs",
+    "test": "node --test test/*.test.js",
+    "prepack": "node scripts/check-package.mjs && node scripts/check-workflows.mjs"
+  },
+  "devDependencies": { "yaml": "2.8.2" },
+  "engines": { "node": ">=24", "dsh": ">=0.2.2-rc.5 <0.3.0" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-ui-context-menu"]
+    }
+  }
+}
