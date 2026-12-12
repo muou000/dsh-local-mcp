@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { realpath, lstat } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
+import { MAX_CONFIG_BYTES } from './config.js'
 import { McpManagement, ManagementError, publicFailure, redactView } from './management.js'
 import { installedRequire } from './runtime.js'
 
@@ -11,7 +12,7 @@ const McpClient = require('@deepseek-ai/dsh-mcp-client')
 const { scopeOf } = require('@deepseek-ai/dsh-scope')
 const PREFIX = 'dsh-local-mcp/manage/'
 const METHODS = ['getWorkspace', 'getGlobal', 'upsertServer', 'removeServer', 'setEnabled', 'setTrusted']
-const MAX_REQUEST = 1024 * 1024 + 8192
+const MAX_REQUEST = MAX_CONFIG_BYTES + 8192
 const problem = (code, message) => new ManagementError(code, message)
 
 /** Query the installed SSH plugin's public owner-only read route, if present. */
@@ -34,12 +35,6 @@ export async function isLocalWorkspace(ctx, workspace, signal) {
   const rel = relative(anchor, workspace.path)
   if (rel === '' || (!rel.startsWith('..') && !/^[/\\]|^[A-Za-z]:/.test(rel))) return false
   return true
-}
-
-async function trusted(roots, root) {
-  return (await Promise.all(roots.map(async path => {
-    try { return await realpath(path) } catch { return undefined }
-  }))).includes(root)
 }
 
 function globalAdapter(ctx) {
@@ -182,13 +177,12 @@ export function registerManagementTool(ctx, service) {
   })
 }
 
-export function installManagement(ctx, config, controller) {
+export function installManagement(ctx, controller) {
   const ownerEntry = ctx.fiber.entry
-  const roots = () => typeof config.trustedRoots?.get === 'function' ? config.trustedRoots.get() : config.trustedRoots
   ctx.inject(['workspaceRegistry', 'connection'], inner => {
     const service = new McpManagement({
       workspaces: inner.workspaceRegistry, isLocalWorkspace: (workspace, signal) => isLocalWorkspace(inner, workspace, signal),
-      isTrusted: root => trusted(roots(), root), global: globalAdapter(inner), writeFileAtomic, withFileLock,
+      isTrusted: controller.isTrusted, global: globalAdapter(inner), writeFileAtomic, withFileLock,
       globalNames: () => {
         const names = new Set(inner.get('mcpManager')?.list().map(row => row.name) ?? [])
         for (const fiber of inner.registry.get(McpClient)?.fibers ?? []) if (fiber.uid !== null && scopeOf(fiber.ctx) === undefined && typeof fiber.config?.serverName === 'string') names.add(fiber.config.serverName)
@@ -196,21 +190,23 @@ export function installManagement(ctx, config, controller) {
       },
       connections: root => {
         const result = []
-        for (const record of controller.snapshot().filter(record => record.root === root)) {
-          for (const fiber of inner.registry.get(McpClient)?.fibers ?? []) {
-            if (fiber.uid !== null && scopeOf(fiber.ctx) === record.agent && record.serverNames.includes(fiber.config.serverName)) {
-              const status = McpClient.connectionStatusOf(fiber)?.current()
-              result.push({
-                sessionId: record.sessionId, serverName: fiber.config.serverName, state: status?.state ?? 'connecting',
-                ...(status?.state === 'connected' ? { toolCount: status.toolCount } : {}),
-              })
-            }
-          }
+        const sessions = new Map(controller.snapshot().filter(record => record.root === root).map(record => [record.agent, record]))
+        if (!sessions.size) return result
+        for (const fiber of inner.registry.get(McpClient)?.fibers ?? []) {
+          if (fiber.uid === null) continue
+          const record = sessions.get(scopeOf(fiber.ctx))
+          const serverName = fiber.config?.serverName
+          if (!record?.serverNames.includes(serverName)) continue
+          const status = McpClient.connectionStatusOf(fiber)?.current()
+          result.push({
+            sessionId: record.sessionId, serverName, state: status?.state ?? 'connecting',
+            ...(status?.state === 'connected' ? { toolCount: status.toolCount } : {}),
+          })
         }
         return result
       },
-      revoke: root => controller.revoke(root),
-      prepareBlank: root => controller.prepareBlank(root),
+      revoke: controller.revoke,
+      prepareBlank: controller.prepareBlank,
       async saveTrust(root, enabled) {
         const editor = inner.get('configEditor')
         if (!editor || !ownerEntry) throw problem('settings-unavailable', '当前运行方式不支持保存项目信任设置。')

@@ -51,12 +51,21 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
     catch { logger.warn('Project MCP notice could not be added to the session.') }
   }
 
-  async function release(record) {
+  async function isTrusted(root) {
+    const roots = typeof config.trustedRoots?.get === 'function' ? config.trustedRoots.get() : config.trustedRoots
+    const paths = await Promise.all(roots.filter(isAbsolute).map(async value => {
+      try { return await canonicalize(value) } catch { return undefined }
+    }))
+    return paths.includes(root)
+  }
+
+  function release(record) {
     record.startup?.abort()
-    if (record.fiber) {
-      await disposeFiber(record.fiber)
+    if (!record.fiber) return
+    return record.releasing ??= disposeFiber(record.fiber).then(() => {
       record.fiber = undefined
-    }
+      record.releasing = undefined
+    })
   }
 
   async function initialize(agent, record, ownerSignal, savedRoot) {
@@ -65,7 +74,7 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
     record.startup = new AbortController()
     const signal = ownerSignal ? AbortSignal.any([record.startup.signal, ownerSignal]) : record.startup.signal
     try {
-      if (!await isLocal(agent)) return
+      if (signal.aborted || !await isLocal(agent, signal) || signal.aborted) return
       const anchor = agent.session.header.cwd
       if (!anchor || !isAbsolute(anchor)) return
       const found = await discover(anchor)
@@ -73,13 +82,9 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
       const root = await canonicalize(found.root)
       if (savedRoot && root !== savedRoot) return
       record.root = root
-      const roots = typeof config.trustedRoots?.get === 'function' ? config.trustedRoots.get() : config.trustedRoots
-      const trusted = await Promise.all(roots.map(async value => {
-        if (!isAbsolute(value)) return undefined
-        try { return await canonicalize(value) } catch { return undefined }
-      }))
+      const trusted = await isTrusted(root)
       if (signal.aborted) return
-      if (!trusted.includes(root)) {
+      if (!trusted) {
         if (savedRoot) return
         await notify(agent, `Skipped untrusted project ${root} at startup. If still untrusted, use the workspace menu > Manage MCP > Trust this workspace or add the exact directory to trustedRoots. For an existing conversation, create a new session or restart the Host and resume.`)
         return
@@ -104,7 +109,7 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
       if (record.fiber.uid === null || record.fiber.state !== 2) throw new Error('Project MCP owner did not activate')
       const warning = startupWarning?.(agent, record.servers)
       if (warning) return notify(agent, warning)
-      logger.info(`Project MCP ready for ${agent.session.id}: ${workspace.servers.map(server => server.serverName).join(', ')} (${workspace.path})`)
+      logger.info(`Project MCP ready for ${agent.session.id}: ${record.servers.join(', ')} (${workspace.path})`)
     } catch (error) {
       const interrupted = signal.aborted
       await release(record)
@@ -119,7 +124,7 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
   function attach(agent, signal) {
     if (closed) return Promise.resolve()
     if (records.has(agent)) return records.get(agent).ready
-    const record = { stopped: false, fiber: undefined, ready: undefined }
+    const record = { stopped: false, creating: true, fiber: undefined, ready: undefined }
     records.set(agent, record)
     // The Agent owns teardown; this controller retains the same handle for plugin unload.
     record.cleanup = agent.ctx.effect(() => async () => {
@@ -128,7 +133,20 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
       await record.ready
       records.delete(agent)
     }, 'project-mcp.agent')
-    record.ready = initialize(agent, record, signal)
+    // Agent creation already owns the maintenance slot. Fold saves during
+    // discovery into that slot instead of attempting nested maintenance.
+    record.ready = (async () => {
+      try {
+        await initialize(agent, record, signal)
+        while (record.pendingRoot && !closed && !record.stopped && !signal?.aborted && isBlank(agent)) {
+          const root = record.pendingRoot
+          record.pendingRoot = undefined
+          await record.releasing
+          if (closed || record.stopped || record.fiber) break
+          await initialize(agent, record, signal, root)
+        }
+      } finally { record.creating = false }
+    })()
     return record.ready
   }
 
@@ -148,10 +166,15 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
   // replace a live group or change the capabilities of a conversation in use.
   async function prepareBlank(root) {
     await Promise.all([...records].map(([agent, record]) => {
-      if (agent.session.header.cwd !== root || record.stopped || record.fiber) return
+      if (agent.session.header.cwd !== root || record.stopped || (record.fiber && !record.releasing)) return
+      if (record.creating) {
+        record.pendingRoot = root
+        return record.ready
+      }
       // Queue concurrent saves behind this Agent's discovery. Maintenance keeps
       // a first message arriving during startup queued until discovery settles.
-      record.ready = record.ready.then(() => {
+      record.ready = record.ready.then(async () => {
+        await record.releasing
         if (closed || record.stopped || record.fiber || !isBlank(agent)) return
         return agent.runMaintenance(signal => initialize(agent, record, signal, root))
       }).catch(() => {
@@ -163,7 +186,7 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
   }
 
   function snapshot() {
-    return [...records.entries()].filter(([, record]) => record.fiber && !record.stopped).map(([agent, record]) => ({
+    return [...records.entries()].filter(([, record]) => record.fiber && !record.stopped && !record.releasing).map(([agent, record]) => ({
       agent, sessionId: agent.session.id, root: record.root, serverNames: [...(record.servers ?? [])],
     }))
   }
@@ -174,5 +197,5 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
     await Promise.all(affected.map(record => record.ready))
   }
 
-  return { attach, dispose, snapshot, revoke, prepareBlank }
+  return { attach, dispose, snapshot, revoke, prepareBlank, isTrusted }
 }

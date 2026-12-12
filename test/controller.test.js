@@ -49,6 +49,40 @@ test('deduplicates creation callbacks and owns cleanup on both lifetimes', async
   await a.dispose()
 })
 
+test('concurrent revocation, Agent disposal and unload share a single teardown', async () => {
+  const pending = deferred()
+  let calls = 0
+  const { controller } = setup({ mount: () => ({ uid: 1, state: 2, dispose() { calls++; return pending.promise } }) })
+  const a = agent()
+  await controller.attach(a)
+  const closing = Promise.all([controller.revoke(resolve('fixture')), a.dispose(), controller.dispose()])
+  await Promise.resolve()
+  pending.resolve()
+  await closing
+  assert.equal(calls, 1)
+  assert.deepEqual(controller.snapshot(), [])
+})
+
+test('management and startup agree on absolute, live, canonical trust roots', async () => {
+  const root = resolve('fixture')
+  let roots = ['fixture', resolve('unavailable')]
+  const { controller, mounted } = setup({
+    config: { trustedRoots: { get: () => roots } },
+    canonicalize: async path => {
+      if (path === resolve('unavailable')) throw Error('gone')
+      return root
+    },
+  })
+  assert.equal(await controller.isTrusted(root), false)
+  await controller.attach(agent())
+  assert.equal(mounted.length, 0)
+  roots = [resolve('alias')]
+  assert.equal(await controller.isTrusted(root), true)
+  await controller.attach(agent())
+  assert.equal(mounted.length, 1)
+  await controller.dispose()
+})
+
 test('same server name mounts separately for distinct Agents; disposal is isolated', async () => {
   const { controller, mounted } = setup(); const a = agent(), b = agent()
   await Promise.all([controller.attach(a), controller.attach(b)])
@@ -200,6 +234,46 @@ test('revocation during retry removes the observer and suppresses a failure noti
   assert.equal(status.listeners.size, 0)
   assert.deepEqual(controller.snapshot(), [])
   assert.deepEqual(a.notices, [])
+  await controller.dispose()
+})
+
+test('a re-grant waits for old connections to close before preparing a blank session', async () => {
+  const root = resolve('fixture'), pending = deferred()
+  const { controller, mounted } = setup({ isBlank: () => true })
+  const a = agent()
+  a.runMaintenance = task => task(new AbortController().signal)
+  await controller.attach(a)
+  mounted[0].fiber.dispose = () => pending.promise
+  const revoked = controller.revoke(root)
+  const granted = controller.prepareBlank(root)
+  await Promise.resolve()
+  assert.equal(mounted.length, 1)
+  pending.resolve()
+  await Promise.all([revoked, granted])
+  assert.equal(mounted.length, 2)
+  assert.equal(controller.snapshot().length, 1)
+  await controller.dispose()
+})
+
+test('a save during initial discovery stays inside the creation maintenance slot', async () => {
+  const root = resolve('fixture'), started = deferred(), pending = deferred()
+  let first = true
+  const { controller, mounted } = setup({
+    isBlank: () => true,
+    discover: async () => {
+      if (!first) return { root, path: resolve(root, '.dsh/mcp.json') }
+      first = false
+      started.resolve()
+      return pending.promise
+    },
+  })
+  const a = agent(), creating = controller.attach(a)
+  await started.promise
+  const saved = controller.prepareBlank(root)
+  pending.resolve(null)
+  await creating
+  assert.equal(mounted.length, 1)
+  await saved
   await controller.dispose()
 })
 

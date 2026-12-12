@@ -54,7 +54,8 @@ const connections = {
   async apply(ctx, { servers, options, signal }) {
     // Parallel startup has one shared failure boundary: Cordis unwinds all children.
     const deadline = Date.now() + options.startupTimeoutMs
-    await Promise.all(servers.map(async server => {
+    signal.throwIfAborted()
+    const startup = Promise.all(servers.map(async server => {
       const fiber = ctx.plugin(McpClient, {
         ...server,
         startupTimeoutMs: options.startupTimeoutMs,
@@ -69,6 +70,17 @@ const connections = {
       if (fiber.uid === null || fiber.state !== 2) throw new Error(`Project MCP client ${server.serverName} did not activate.`)
       await waitForStartup(McpClient.connectionStatusOf(fiber), deadline, signal)
     }))
+    // Cordis waits for this apply() before unloading its still-starting children.
+    const cancelled = Promise.withResolvers()
+    const cancel = () => cancelled.resolve()
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      if (signal.aborted) cancel()
+      await Promise.race([startup, cancelled.promise])
+      if (signal.aborted) return
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
     if (servers.some(server => server.serverName === 'codegraph')) registerCodeGraphGuidance(ctx)
   },
 }
@@ -78,19 +90,19 @@ export async function apply(ctx, config) {
     config,
     logger: ctx.logger,
     inheritedNames: agent => inheritedServerNames(ctx, agent),
-    isLocal: async agent => {
+    isLocal: async (agent, signal) => {
       const fs = agent.ctx.get('fs')
       const provider = fs?.[symbols.original] ?? fs
       if (!(provider instanceof LocalFileSystem) || !agent.session.header.cwd) return false
       const workspace = ctx.get('workspaceRegistry')?.list().find(workspace => workspace.path === agent.session.header.cwd || workspace.sessionIds?.includes(agent.session.id))
-      return await isLocalWorkspace(ctx, workspace ?? { path: agent.session.header.cwd })
+      return isLocalWorkspace(ctx, workspace ?? { path: agent.session.header.cwd }, signal)
     },
     mount: (agent, servers, options, signal) => agent.ctx.plugin(connections, { servers, options, signal }),
     startupWarning: (agent, names) => names.includes('codegraph') && !ctx.tools.get(CODEGRAPH_TOOL, agent) ? MISSING_CODEGRAPH : undefined,
     isBlank: agent => ctx.agents.turnBoundaryOf(agent.session).lastTurn === 0,
   })
   ctx.effect(() => () => controller.dispose(), 'project-mcp.owner')
-  installManagement(ctx, config, controller)
+  installManagement(ctx, controller)
   // The serial creation hook is awaited before queued input is admitted.
   ctx.on('agent/created', ({ agent, signal }) => controller.attach(agent, signal))
   ctx.logger.info('Project MCP enabled for newly created or resumed local sessions. Configure trustedRoots before loading project servers.')

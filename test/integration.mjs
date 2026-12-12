@@ -27,12 +27,17 @@ const deadline = setTimeout(() => { console.error('Integration test deadline exc
 let plugin
 let http
 let httpRequests = 0
+const cancelStartup = new AbortController()
 const previousToken = process.env.DSH_LOCAL_MCP_TEST_TOKEN
 process.env.DSH_LOCAL_MCP_TEST_TOKEN = 'fixture-token'
 try {
   http = createServer(async (request, response) => {
     if (request.method === 'GET') { response.writeHead(405).end(); return }
     if (request.method !== 'POST') { response.writeHead(204).end(); return }
+    if (request.url === '/pending') {
+      cancelStartup.abort()
+      return // Deliberately never answer the first handshake.
+    }
     assert.equal(request.headers.authorization, 'Bearer fixture-token')
     httpRequests++
     let text = ''; for await (const chunk of request) text += chunk
@@ -74,14 +79,14 @@ try {
   plugin = root.plugin(Plugin, { trustedRoots: projects, startupTimeoutMs: 5000, closeTimeoutMs: 1000 })
   await plugin
   assert.equal(plugin.state, 2)
-  async function createAgent(project) {
+  async function createAgent(project, signal) {
     const notificationLog = Session.create(SessionId(crypto.randomUUID()))
     const a = { session: { id: crypto.randomUUID(), header: { cwd: project } }, inject(message) {
       notificationLog.append('user/message', message, { surfaceOp: 'append' })
       notices.push({ agent: this, text: message.content[0].text })
     } }
     const scope = createScope(root, a); scopes.push(scope); a.ctx = scope.ctx
-    await root.serial('agent/created', { agent: a, source: 'startup' })
+    await root.serial('agent/created', { agent: a, source: 'startup', signal })
     return a
   }
   async function identity(a, name = 'same') {
@@ -90,7 +95,7 @@ try {
     const value = await definition.execute({}, { agent: a, signal: AbortSignal.timeout(5000) })
     return JSON.parse(value.content[0].text)
   }
-  const [a, b] = await Promise.all(projects.slice(0, 2).map(createAgent))
+  const [a, b] = await Promise.all(projects.slice(0, 2).map(project => createAgent(project)))
   const [ia, ib] = await Promise.all([identity(a), identity(b)])
   assert.equal(ia.marker, 'a'); assert.equal(ib.marker, 'b')
   assert.equal(ia.cwd, projects[0]); assert.equal(ib.cwd, projects[1]); assert.notEqual(ia.pid, ib.pid)
@@ -107,6 +112,13 @@ try {
   const pn = await root.systemPrompt.assemble({ scope: network })
   assert.ok(pn.sections.some(s => s.text.includes('HTTP fixture instructions')))
   assert.ok(!pa.sections.some(s => s.text.includes('HTTP fixture instructions')))
+  await save(projects[4], { pending: { transport: 'streamable-http', url: `http://127.0.0.1:${http.address().port}/pending` } })
+  const started = performance.now()
+  const cancelled = await createAgent(projects[4], cancelStartup.signal)
+  assert.ok(cancelStartup.signal.aborted)
+  assert.ok(performance.now() - started < 3500, 'cancellation must not wait for the 5s startup timeout')
+  assert.equal(notices.some(n => n.agent === cancelled), false)
+  assert.equal([...root.registry.get(McpClient).fibers].some(f => f.uid !== null && f.config?.serverName === 'pending'), false)
   const child = await createAgent(projects[0]); assert.equal((await identity(child)).marker, 'a')
   await scopes[0].dispose()
   assert.equal(root.tools.get('mcp__same__identity', a), undefined)
