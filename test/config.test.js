@@ -146,6 +146,10 @@ test('disabled placeholders omit required fields and skip environment lookup', a
   assert.deepEqual(loaded.servers, [{ serverName: 'active', transport: 'stdio', command: 'node', cwd: root }]);
 });
 
+test('disabled placeholders cannot mix both transports even without a transport selector', async (t) => {
+  await rejectConfig(t, { mcpServers: { mixed: { enabled: false, args: [], headers: {} } } }, /mix/);
+});
+
 test('env and headers interpolate own variables once, including repeated and empty values', async (t) => {
   const root = await fixture(t);
   await putConfig(root, {

@@ -1,9 +1,9 @@
 import { open, stat, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-const MAX_CONFIG_BYTES = 1024 * 1024;
+export const MAX_CONFIG_BYTES = 1024 * 1024;
 
-const SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/;
+export const SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const TRANSPORTS = new Set(['stdio', 'streamable-http']);
@@ -132,7 +132,7 @@ function validateMap(value, path, field, { header = false } = {}) {
     }
     // Do not put arbitrary keys or their values in diagnostic messages.
     validateString(item, path, field, { header });
-    templateParts(item, path, field);
+    if (item.includes('${')) templateParts(item, path, field);
   }
 }
 
@@ -175,6 +175,9 @@ function validateServer(value, serverName, path) {
     fail('is required.', path, `${field}.transport`);
   }
 
+  if (!value.transport && HTTP_KEYS.some(key => has(value, key)) && STDIO_KEYS.some(key => has(value, key))) {
+    fail('cannot mix stdio and HTTP fields.', path, field);
+  }
   if (value.transport === 'stdio' && HTTP_KEYS.some((key) => has(value, key))) {
     fail('stdio does not accept URL or headers fields.', path, field);
   }
@@ -199,18 +202,20 @@ function validateServer(value, serverName, path) {
 
 function expandMap(value, env, path, field, { header = false } = {}) {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+    if (!item.includes('${env:')) return [key, item];
     const expanded = templateParts(item, path, field).map((part) => {
       if (typeof part === 'string') return part;
-      if (!has(env, part.name) || env[part.name] === undefined) {
+      const replacement = has(env, part.name) ? env[part.name] : undefined;
+      if (replacement === undefined) {
         fail(`environment variable ${part.name} is not defined.`, path, field);
       }
-      if (typeof env[part.name] !== 'string') {
+      if (typeof replacement !== 'string') {
         fail(`environment variable ${part.name} must be a string.`, path, field);
       }
-      if (env[part.name].includes('${')) {
+      if (replacement.includes('${')) {
         fail(`environment variable ${part.name} must not contain template syntax.`, path, field);
       }
-      return env[part.name];
+      return replacement;
     }).join('');
     validateString(expanded, path, field, { header });
     return [key, expanded];
@@ -224,7 +229,8 @@ export async function readConfigText(path) {
     const info = await file.stat();
     if (!info.isFile()) fail('The MCP configuration must be a regular file.', path);
     if (info.size > MAX_CONFIG_BYTES) fail('The MCP configuration exceeds the 1 MiB size limit.', path);
-    const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+    // One extra byte detects a concurrent append without reserving 1 MiB for tiny files.
+    const buffer = Buffer.alloc(info.size + 1);
     let length = 0;
     while (length < buffer.length) {
       const { bytesRead } = await file.read(buffer, length, buffer.length - length, null);
@@ -232,6 +238,7 @@ export async function readConfigText(path) {
       length += bytesRead;
     }
     if (length > MAX_CONFIG_BYTES) fail('The MCP configuration exceeds the 1 MiB size limit.', path);
+    if (length !== info.size) fail('The MCP configuration changed while reading; please retry.', path);
     try {
       return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, length));
     } catch {
