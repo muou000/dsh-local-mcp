@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { readFileSync, globSync, statSync, readdirSync } from 'node:fs'
+import { readFileSync, globSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
-import { dirname, join, relative } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { root, pkg, packaged } from './package-files.mjs'
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const candidates = [...globSync('artifacts/*.tgz', { cwd: root })]
 const argument = process.argv[2] ?? (candidates.length === 1 ? join(root, candidates[0]) : undefined)
 assert.ok(argument, 'Pass one package.tgz path, or keep exactly one tarball under artifacts/')
@@ -47,18 +46,10 @@ for (let offset = 0; offset + 512 <= bytes.length;) {
   }
   offset += 512 + Math.ceil(size / 512) * 512
 }
-const expected = new Set(['package.json'])
-function include(path) {
-  if (statSync(path).isDirectory()) for (const entry of readdirSync(path)) include(join(path, entry))
-  else expected.add(relative(root, path).replaceAll('\\', '/'))
-}
-const source = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-for (const pattern of source.files) for (const file of globSync(pattern, { cwd: root })) include(join(root, file))
-assert.deepEqual([...files.keys()].sort(), [...expected].sort(), 'Tarball must contain exactly the declared runtime resources')
+assert.deepEqual([...files.keys()].sort(), [...packaged].sort(), 'Tarball must contain exactly the declared runtime resources')
 const packed = JSON.parse(files.get('package.json').toString())
-for (const field of ['name', 'version', 'license', 'exports', 'engines', 'dsh', 'repository', 'publishConfig']) assert.deepEqual(packed[field], source[field], `Packed ${field} differs from source`)
-assert.notEqual(packed.private, true)
+assert.deepEqual(packed, pkg, 'Packed manifest differs from source')
 for (const [path, content] of files) {
-  if (path !== 'package.json') assert.deepEqual(content, readFileSync(join(root, path)), `Tarball content differs: ${path}`)
+  if (path !== 'package.json') assert.ok(content.equals(readFileSync(join(root, path))), `Tarball content differs: ${path}`)
 }
 console.log(`Tarball verified: ${packed.name}@${packed.version}; ${files.size} files; runtime modules, client, locales, example and license included.`)

@@ -1,84 +1,25 @@
 # npm 发布
 
-包名：`@muou000/dsh-local-mcp`
+[GitHub](https://github.com/muou000/dsh-local-mcp) · [npm](https://www.npmjs.com/package/@muou000/dsh-local-mcp)
 
-仓库：<https://github.com/muou000/dsh-local-mcp>
+## 发布流程
 
-## CI 与发布边界
-
-- 推送到 `main`、Pull Request 和手动运行 **CI** 时，在 GitHub 托管的 Windows、Ubuntu runner 上执行包检查和全部单元测试，并验证真实 tarball 的文件清单。
-- 运行时代码与单元测试只用 Node 内置模块；CI 的 workflow 语法检查使用锁文件中固定的 `yaml` 开发依赖。DSH Desktop 集成测试依赖本机安装，按 README 中的脚本单独执行，不将普通 CI 冒充完整 GUI 测试。
-- 仅推送 `v*` 标签触发 **Publish npm package**。发布再次复用同一个 Windows/Ubuntu 检查流程，只上传和发布通过检查的 tarball。
-- 标签必须严格等于 `v` 加 `package.json` 中的版本。例如 `0.2.1` 对应 `v0.2.1`。稳定版本发布到 `latest`，带预发布后缀的版本发布到 `next`。
-- 发布 job 才有 `id-token: write`；检查 job 不接收 npm 凭据。GitHub Actions 使用固定 commit SHA。
-
-## 首次发布
-
-新的包还未出现在 npm 时，先创建 npm 包，再配置 trusted publishing。推荐在维护者自己的终端完成一次交互式发布：
+1. 更新 `package.json`、`package-lock.json` 中的版本和 README 的变更说明。执行下方本地验证和 README 中的两组 Desktop 集成测试。
+2. 提交并推送 `main`，等待对应提交的 [CI](https://github.com/muou000/dsh-local-mcp/actions/workflows/ci.yml) 在 Windows 与 Ubuntu 上通过。普通推送、PR 和手动运行 CI 不发布。
+3. 确认当前提交就是通过 CI 的提交，再推送相应标签。例如：
 
 ```sh
-npm login
-npm run check
-npm test
-npm publish --access public
+git tag -a v0.2.2 -m "Release 0.2.2"
+git push origin v0.2.2
 ```
 
-这一步使用维护者的 npm 账号和 2FA；不要将 token 提交到 Git，也不要把 token 粘贴进 issue 或聊天。
+4. [发布任务](https://github.com/muou000/dsh-local-mcp/actions/workflows/publish.yml) 只接受与包版本相符的 `v*` 标签，重复运行双平台 CI，再核对 Ubuntu 上传的 tarball 与标签源码，发布该文件并附带 provenance。稳定版本使用 `latest`，预发布版本使用 `next`。
+5. 发布后用 `npm view @muou000/dsh-local-mcp dist-tags --registry=https://registry.npmjs.org` 核对版本。失败时先核对 npm 是否已收到该版本；已发布的版本不能覆盖。
 
-如果首次发布需要由 GitHub Actions 执行，可使用短期引导令牌：
-
-1. 在 npm 创建 **granular access token**，给 `@muou000` scope 授予 **Read and write (publish and stage)**，并启用 **Bypass 2FA**。新包不存在时应授权 scope，而不是选择一个尚不存在的包。
-2. 在 GitHub 仓库 **Settings → Secrets and variables → Actions → Secrets** 中新增 `NPM_TOKEN`。
-3. `NPM_USE_OIDC` 不设置或不为 `true` 时，发布 job 使用此 secret。缺失令牌会在发布前给出明确错误，不会静默切换认证模式。
-
-此令牌方式只用于引导或临时兼容。npm 当前政策计划在 **2027 年 1 月**移除 granular token 的直接发布权限，应尽快切换到下面的 trusted publishing。
-
-## 配置 npm trusted publishing（长期方式）
-
-包已存在后，在 npm 的包设置中新增 GitHub Actions trusted publisher：
-
-| 设置项 | 值 |
-| --- | --- |
-| Organization or user | `muou000` |
-| Repository | `dsh-local-mcp` |
-| Workflow filename | `publish.yml` |
-| Environment | 留空；当前 workflow 没有配置 environment |
-| Publishing permission | 明确允许直接 `npm publish` |
-
-当前 npm 对新建 publisher 默认使用 stage-only 权限；本 workflow 执行直接发布，因此必须显式允许 `npm publish`。新配置还需在 **两天内**完成首次成功发布验证，否则会过期。
-
-随后在 GitHub **Settings → Secrets and variables → Actions → Variables** 中设置：
-
-```text
-NPM_USE_OIDC=true
-```
-
-OIDC 发布步骤不注入 `NODE_AUTH_TOKEN`。验证成功后删除引导用的 `NPM_TOKEN`。不要使用 `npm whoami` 判断 OIDC 是否可用；npm 会在实际 publish 时验证 publisher。
-
-workflow 使用最新可用的 Node 24；npm trusted publishing 至少需要 Node 22.14 和 npm 11.5.1。公开仓库与公开包支持自动生成 npm provenance，包的 repository metadata 已与本仓库匹配。
-
-## 发布一个版本
-
-先修改版本并确保变更已合入 `main`，等待 CI 成功，再推送匹配标签：
+## 本地验证
 
 ```sh
-npm version patch
-# 检查生成的提交和标签后推送：
-git push origin main --follow-tags
-```
-
-首次要发布仓库中现有的 `0.2.0` 时，不必先增加版本：
-
-```sh
-git tag v0.2.0
-git push origin v0.2.0
-```
-
-工作流失败时先查看 Actions 日志。认证失败通常需要维护者修正 npm publisher 或仓库 secret，再重新运行失败的 job；不要重复创建相同 npm 版本，npm 不允许覆盖已发布版本。
-
-## 本地验证打包产物
-
-```sh
+npm ci --ignore-scripts
 npm run check
 npm test
 node -e "require('node:fs').mkdirSync('artifacts', { recursive: true })"
@@ -86,10 +27,8 @@ npm pack --ignore-scripts --pack-destination artifacts
 node scripts/check-tarball.mjs
 ```
 
-`check-tarball` 要求 artifacts 中只有一个 tarball，或显式提供其文件路径。它核对所有发布文件及其内容，确保 Host 模块、浏览器入口、双语资源、图标、示例和许可证齐全，并拒绝测试、CI 或本机配置混入 npm 包。
+已有多个压缩包时，将本次生成的文件路径传给 `check-tarball.mjs`。检查包含完整包清单和每个运行时文件的内容；不需要安装 DSH 即可执行。Desktop 集成测试需在安装了 DSH 的机器上单独运行。
 
-## 官方资料
+## npm Trusted Publishing
 
-- [npm trusted publishers](https://docs.npmjs.com/trusted-publishers/)
-- [npm access tokens](https://docs.npmjs.com/about-access-tokens/)
-- [GitHub Actions 向 npm 发布包](https://docs.github.com/en/actions/use-cases-and-examples/publishing-packages/publishing-nodejs-packages)
+本包已使用 [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)。npm 设置中指定 GitHub 仓库 `muou000/dsh-local-mcp`、工作流 `publish.yml`、无 Environment，并允许直接发布。仅发布 job 具有 `id-token: write` 权限，使用 Node 24 和 npm OIDC，无需配置令牌或切换认证模式。更改仓库名称或工作流文件名时需同步更新 npm 设置。

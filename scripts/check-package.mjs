@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFileSync, existsSync, globSync, statSync, readdirSync } from 'node:fs'
+import { globSync } from 'node:fs'
 import { join, relative, dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { root, read, pkg, packaged } from './package-files.mjs'
 import { spawnSync } from 'node:child_process'
 
-const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const read = file => readFileSync(join(root, file), 'utf8')
-const pkg = JSON.parse(read('package.json'))
+const lock = JSON.parse(read('package-lock.json'))
+assert.equal(lock.version, pkg.version)
+assert.equal(lock.packages[''].version, pkg.version)
+assert.deepEqual(lock.packages[''].devDependencies, pkg.devDependencies)
 assert.equal(pkg.name, '@muou000/dsh-local-mcp')
 assert.notEqual(pkg.private, true, 'The npm package must be publishable')
 assert.match(pkg.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
@@ -22,24 +23,12 @@ assert.ok(client.includes(`id: '${pkg.name}'`), 'Client factory id must match th
 assert.ok(read('cordis.patch.yml').includes(`name: '${pkg.name}'`), 'Bundle patch must mount this package')
 assert.ok(read('LICENSE').includes('MIT License'))
 
-const packaged = new Set(['package.json'])
-function include(path) {
-  const info = statSync(path)
-  if (info.isDirectory()) for (const entry of readdirSync(path)) include(join(path, entry))
-  else packaged.add(relative(root, path).replaceAll('\\', '/'))
-}
-for (const pattern of pkg.files) {
-  const matches = [...globSync(pattern, { cwd: root })]
-  assert.ok(matches.length, `No files match package.files entry ${pattern}`)
-  for (const path of matches) include(join(root, path))
-}
 for (const [key, target] of Object.entries(pkg.exports)) {
   const matches = [...globSync(target, { cwd: root })]
   assert.ok(matches.length, `Export ${key} does not resolve`)
   for (const match of matches) assert.ok(packaged.has(match.replaceAll('\\', '/').replace(/^\.\//, '')), `Export ${key} is missing from package.files`)
 }
 for (const file of packaged) {
-  assert.ok(!/(?:^|\/)(?:\.github|\.git|node_modules|test|artifacts)(?:\/|$)/.test(file), `Unexpected packaged path ${file}`)
   if (!file.endsWith('.js')) continue
   const source = read(file)
   for (const match of source.matchAll(/\bfrom\s+['"](?<path>\.[^'"]+)['"]/g)) {
@@ -66,7 +55,6 @@ assert.ok(!/<(?:script|foreignObject|image|style)\b/i.test(svg), 'Plugin icon mu
 const syntaxFiles = new Set([...packaged].filter(file => file.endsWith('.js')))
 for (const pattern of ['scripts/*.mjs', 'test/**/*.js', 'test/**/*.mjs']) for (const file of globSync(pattern, { cwd: root })) syntaxFiles.add(file)
 for (const file of syntaxFiles) {
-  assert.ok(existsSync(join(root, file)), file)
   const result = spawnSync(process.execPath, ['--check', join(root, file)], { stdio: 'inherit' })
   if (result.error) throw result.error
   assert.equal(result.status, 0, `Syntax check failed: ${file}`)
