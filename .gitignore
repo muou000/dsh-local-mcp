@@ -5,3 +5,5 @@ coverage/
 .npmrc
 .env
 .env.*
+/.codegraph/
+/.dsh/
