@@ -133,6 +133,28 @@ test('global paths preserve native timeouts and use revisioned Settings-style mu
   assert.equal(view.servers.length, 0)
 })
 
+test('global names remain occupied while the native status list is catching up', async t => {
+  const { service, setGlobal, getGlobal } = await fixture(t)
+  const servers = { first: server, reserved: { ...server, enabled: false } }
+  setGlobal({ revision: 3, servers, base: {}, statuses: [] })
+  for (const originalName of [undefined, 'first']) {
+    await assert.rejects(service.upsertServer({ scope: 'global', originalName, name: 'reserved', config: server, revision: 3 }), { code: 'project-mcp/name-conflict' })
+  }
+  assert.equal(getGlobal().revision, 3)
+  assert.equal(getGlobal().servers.reserved.enabled, false)
+})
+
+test('view metadata does not count against the document limit after a successful save', async t => {
+  const { service, root } = await fixture(t, { connections: () => [{ sessionId: 'x'.repeat(512) }] })
+  const config = { ...server, env: { LARGE: '' } }
+  const document = { mcpServers: { one: config } }
+  config.env.LARGE = 'x'.repeat(1024 * 1024 - Buffer.byteLength(JSON.stringify(document, null, 2)) - 1)
+  const view = await service.upsertServer({ workspaceId: 'project-id', name: 'one', config, revision: 'missing' })
+  assert.equal(redactView(view).servers[0].config.env.LARGE, '[redacted]')
+  await assert.rejects(service.upsertServer({ workspaceId: 'project-id', name: 'two', config: server, revision: view.revision }), { code: 'project-mcp/too-large' })
+  assert.equal((await readFile(join(root, '.dsh', 'mcp.json'))).length, 1024 * 1024)
+})
+
 test('inherited and plugin-registered global entries keep their ownership rules', async t => {
   const { service, setGlobal } = await fixture(t)
   setGlobal({ revision: 1, path: 'profile', base: { inherited: server }, servers: { inherited: server }, statuses: [{ name: 'inherited', status: { state: 'connected' } }, { name: 'plugin', status: { state: 'connected' } }] })

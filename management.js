@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import { ConfigError, discoverConfig, parseConfigDocument, readConfigText, validateConfigDocument } from './config.js'
+import { ConfigError, MAX_CONFIG_BYTES, SERVER_NAME, discoverConfig, parseConfigDocument, readConfigText, validateConfigDocument } from './config.js'
 
-const NAME = /^[A-Za-z0-9_-]{1,32}$/
-const LIMIT = 1024 * 1024
+const LIFECYCLE_KEYS = ['startupTimeoutMs', 'toolCallTimeoutMs', 'closeTimeoutMs', 'reconnect']
 const own = (value, key) => Object.hasOwn(value, key)
 const rows = document => Object.entries(document.mcpServers).map(([name, config]) => ({ name, config }))
 export class ManagementError extends Error {
@@ -16,12 +15,12 @@ function fields(value, allowed) {
   if (!object(value) || Object.keys(value).some(key => !allowed.includes(key))) fail('bad-request', '请求格式不正确，或含有不支持的字段。')
 }
 function serverName(name) {
-  if (typeof name !== 'string' || !NAME.test(name)) fail('bad-request', '服务名需为 1–32 个字母、数字、下划线或短横线。')
+  if (typeof name !== 'string' || !SERVER_NAME.test(name)) fail('bad-request', '服务名需为 1–32 个字母、数字、下划线或短横线。')
 }
 function detached(value) {
   let text
   try { text = JSON.stringify(value) } catch { fail('bad-request', '配置必须是有效的 JSON。') }
-  if (typeof text !== 'string' || Buffer.byteLength(text) > LIMIT) fail('too-large', '配置不能超过 1 MiB。')
+  if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_CONFIG_BYTES) fail('too-large', '配置不能超过 1 MiB。')
   return JSON.parse(text)
 }
 function revision(text) { return createHash('sha256').update(text).digest('hex') }
@@ -29,10 +28,12 @@ async function info(path) {
   try { return await lstat(path) }
   catch (error) { if (error.code === 'ENOENT') return null; throw error }
 }
+function pickDefined(config, keys) {
+  return Object.fromEntries(keys.filter(key => config?.[key] !== undefined).map(key => [key, config[key]]))
+}
 function compactGlobal(config) {
-  const common = ['transport', 'enabled', 'startupTimeoutMs', 'toolCallTimeoutMs', 'closeTimeoutMs', 'reconnect']
   const transport = config.transport === 'stdio' ? ['command', 'args', 'env', 'cwd'] : ['url', 'headers']
-  return Object.fromEntries([...common, ...transport].filter(key => config[key] !== undefined).map(key => [key, config[key]]))
+  return pickDefined(config, ['transport', 'enabled', ...LIFECYCLE_KEYS, ...transport])
 }
 
 /** Shared application operations. RPC and agent tools use this exact object. */
@@ -52,12 +53,16 @@ export class McpManagement {
     return { workspace, root, path: join(root, '.dsh', 'mcp.json') }
   }
 
-  async localDocument(location) {
+  async hasLocalFile(location) {
     const directory = await info(join(location.root, '.dsh'))
     if (directory?.isSymbolicLink() || (directory && !directory.isDirectory())) fail('unsafe-path', '管理界面不写入符号链接或非目录的 .dsh 路径。')
     const file = directory ? await info(location.path) : null
     if (file?.isSymbolicLink() || (file && !file.isFile())) fail('unsafe-path', '管理界面要求 MCP 配置为项目内的普通文件。')
-    if (!file) return { document: { mcpServers: {} }, revision: 'missing', exists: false }
+    return !!file
+  }
+
+  async localDocument(location) {
+    if (!await this.hasLocalFile(location)) return { document: { mcpServers: {} }, revision: 'missing', exists: false }
     const text = await readConfigText(location.path)
     return { document: parseConfigDocument(text, location.path), revision: revision(text), exists: true }
   }
@@ -101,21 +106,23 @@ export class McpManagement {
     const location = await this.workspace(request.workspaceId, signal)
     await mkdir(join(location.root, '.dsh'), { recursive: true })
     // Reject directory aliases before obtaining the same-directory writer lock.
-    await this.localDocument(location)
+    await this.hasLocalFile(location)
     await this.deps.withFileLock(location.path, async () => {
       signal?.throwIfAborted()
       const currentLocation = await this.workspace(request.workspaceId, signal)
       if (currentLocation.root !== location.root) fail('conflict', '工作区目录已改变，请刷新后重试。')
       const current = await this.localDocument(location)
       if (current.revision !== request.revision) fail('conflict', '配置已被其他窗口或程序修改，请刷新后重新编辑。')
-      const next = detached(current.document)
+      const next = current.document
       change(next.mcpServers)
       validateConfigDocument(next, location.path)
       const text = `${JSON.stringify(next, null, 2)}\n`
-      if (Buffer.byteLength(text) > LIMIT) fail('too-large', '配置不能超过 1 MiB。')
+      if (Buffer.byteLength(text) > MAX_CONFIG_BYTES) fail('too-large', '配置不能超过 1 MiB。')
       signal?.throwIfAborted()
       // Recheck immediately before publication, including outside-editor changes.
-      if ((await this.localDocument(location)).revision !== current.revision) fail('conflict', '配置刚被修改，请刷新后重试。')
+      const latest = await this.hasLocalFile(location) ? revision(await readConfigText(location.path)) : 'missing'
+      if (latest !== current.revision) fail('conflict', '配置刚被修改，请刷新后重试。')
+      signal?.throwIfAborted()
       await this.deps.writeFileAtomic(location.path, text, { mode: 0o600 })
     }, { signal })
     if (await this.deps.isTrusted(location.root)) await this.deps.prepareBlank?.(location.root)
@@ -140,10 +147,12 @@ export class McpManagement {
       this.checkGlobalRevision(request.revision, global)
       if (original && !own(global.servers, original)) fail('not-found', '服务已被移除，请刷新后重试。')
       if (original && original !== request.name && own(global.base, original)) fail('inherited', '继承的全局服务不能改名。可禁用它，再新增服务。')
-      if (request.name !== original && global.statuses.some(row => row.name === request.name)) fail('name-conflict', '服务名已被全局或插件注册的服务占用。')
+      if (request.name !== original && (own(global.servers, request.name) || global.statuses.some(row => row.name === request.name))) {
+        fail('name-conflict', '服务名已被全局或插件注册的服务占用。')
+      }
       // Preserve native lifecycle options the compact editor does not change.
       const previous = original ? global.servers[original] : undefined
-      const next = { ...Object.fromEntries(['startupTimeoutMs', 'toolCallTimeoutMs', 'closeTimeoutMs', 'reconnect'].filter(key => previous?.[key] !== undefined).map(key => [key, previous[key]])), ...config }
+      const next = { ...pickDefined(previous, LIFECYCLE_KEYS), ...config }
       const ops = [{ op: 'set', path: ['servers', request.name], value: next }]
       if (original && original !== request.name) ops.push({ op: 'unset', path: ['servers', original] })
       await this.deps.global.mutate(ops, request.revision)
@@ -217,7 +226,7 @@ export function publicFailure(error) {
 
 /** Agent read results do not echo literal environment or header credentials. */
 export function redactView(view) {
-  const result = detached(view)
+  const result = structuredClone(view)
   for (const row of [...result.servers, ...(result.inherited?.servers ?? []), ...(result.registered ?? [])]) {
     if (!row.config) continue
     for (const field of ['env', 'headers']) if (row.config[field]) {
