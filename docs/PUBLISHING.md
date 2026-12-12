@@ -9,7 +9,7 @@
 - 推送到 `main`、Pull Request 和手动运行 **CI** 时，在 GitHub 托管的 Windows、Ubuntu runner 上执行包检查和全部单元测试，并验证真实 tarball 的文件清单。
 - 运行时代码与单元测试只用 Node 内置模块；CI 的 workflow 语法检查使用锁文件中固定的 `yaml` 开发依赖。DSH Desktop 集成测试依赖本机安装，按 README 中的脚本单独执行，不将普通 CI 冒充完整 GUI 测试。
 - 仅推送 `v*` 标签触发 **Publish npm package**。发布再次复用同一个 Windows/Ubuntu 检查流程，只上传和发布通过检查的 tarball。
-- 标签必须严格等于 `v` 加 `package.json` 中的版本。例如当前版本对应 `v0.2.0`。稳定版本发布到 `latest`，带预发布后缀的版本发布到 `next`。
+- 标签必须严格等于 `v` 加 `package.json` 中的版本。例如 `0.2.1` 对应 `v0.2.1`。稳定版本发布到 `latest`，带预发布后缀的版本发布到 `next`。
 - 发布 job 才有 `id-token: write`；检查 job 不接收 npm 凭据。GitHub Actions 使用固定 commit SHA。
 
 ## 首次发布

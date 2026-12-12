@@ -23,7 +23,9 @@ window.__ModuleLoader__.load({
         trust: 'Trust this workspace', revokeTrust: 'Remove trust', confirmTrust: 'Trust workspace',
         trustDescription: 'Trust allows MCP commands declared in this workspace to run on the Host and permits its configured server connections. Only trust a workspace you control.',
         untrustedDescription: 'Configuration can be edited now. Project servers will load only after you explicitly trust this workspace.',
-        newSession: 'Changes apply to new Agents. Create a new session, or restart the Host and resume an existing session. Running sessions keep their current connections.',
+        newSession: 'Saving or granting trust loads servers in blank sessions without project connections. For other sessions, start a new one or restart the Host and resume.',
+        noConnections: 'Trusted, but no active connections. Refresh to check again or start a new session.',
+        connectedTools: 'Connected · {count} tools',
         trustRemoved: 'Trust was removed and active project connections for this root were stopped.',
         localTrustHint: 'Create a local server configuration before trusting this workspace. Trust applies only to this workspace root and does not authorize the parent configuration shown below.',
         readOnly: 'This workspace cannot be edited from this Host.',
@@ -63,8 +65,10 @@ window.__ModuleLoader__.load({
         workspaceFile: '工作区配置文件', globalSource: '全局配置', trusted: '已信任', untrusted: '尚未信任',
         trust: '信任此工作区', revokeTrust: '取消信任', confirmTrust: '确认信任工作区',
         trustDescription: '信任后，此工作区声明的 MCP 命令可在 Host 上运行，并允许连接配置中的服务器。请仅信任你了解和控制的工作区。',
-        untrustedDescription: '现在可以编辑配置；明确确认信任后，新建 Agent 才会加载此工作区的服务器。',
-        newSession: '修改在新建 Agent 时生效。请新建会话，或重启 Host 后恢复原会话；正在运行的会话保留当前连接。',
+        untrustedDescription: '现在可以编辑配置。只有确认信任后，才会加载工作区服务器。',
+        newSession: '保存配置或确认信任后，尚无项目连接的空白会话会加载已信任的服务。其他会话请新建，或重启 Host 后恢复。',
+        noConnections: '已信任，当前没有活动连接。请刷新查看状态，或新建会话。',
+        connectedTools: '已连接 · {count} 个工具',
         trustRemoved: '已取消信任，并关闭此配置根目录的现有项目连接。',
         localTrustHint: '请先为本工作区创建服务器配置，再确认信任。信任只适用于此工作区根目录，不会授权下方显示的父目录配置。',
         readOnly: '当前 Host 无法编辑此工作区配置。',
@@ -118,6 +122,7 @@ window.__ModuleLoader__.load({
 
     function translatedState(value, t) {
       const state = typeof value === 'string' ? value : value?.state;
+      if (state === 'connected' && Number.isInteger(value?.toolCount)) return t('connectedTools', { count: value.toolCount });
       const keys = { connected: 'stateConnected', connecting: 'stateConnecting', reconnecting: 'stateReconnecting', failed: 'stateFailed', 'waiting-credentials': 'stateWaiting', closing: 'stateClosed', closed: 'stateClosed', disconnected: 'stateClosed', stopped: 'stateClosed' };
       return t(keys[state] || 'stateIdle');
     }
@@ -202,7 +207,7 @@ window.__ModuleLoader__.load({
       return h('ul', { className: 'pmcp-list' }, rows.map(row => {
         const config = row.config || {};
         const connections = (snapshot.connections || []).filter(connection => connection.serverName === row.name);
-        const connection = row.status || row.state || connections[0]?.state;
+        const connection = row.status || row.state || connections[0];
         // Avoid displaying query-string credentials or process arguments in the list.
         let endpoint = config.transport === 'stdio' ? config.command : undefined;
         if (config.url) { try { const parsed = new URL(config.url); endpoint = `${parsed.protocol}//${parsed.host}${parsed.pathname}`; } catch { endpoint = undefined; } }
@@ -305,6 +310,8 @@ window.__ModuleLoader__.load({
             !writable ? h('p', { className: 'pmcp-note' }, t('readOnly')) : null,
             !global && !snapshot.exists && snapshot.inherited ? h('p', { className: 'pmcp-note' }, t('localTrustHint')) : null,
             !global && !snapshot.trusted ? h('p', { className: 'pmcp-note' }, t('untrustedDescription')) : null,
+            !global && snapshot.trusted && !snapshot.connections?.length && snapshot.servers?.some(row => row.config.enabled !== false)
+              ? h('p', { className: 'pmcp-note', role: 'status' }, t('noConnections')) : null,
             !global ? h('p', { className: 'pmcp-note' }, t('newSession')) : null),
           confirmation ? h('section', { className: 'pmcp-card pmcp-confirm', ref: confirmationRef, tabIndex: -1, role: 'alert', 'aria-live': 'polite' },
             h('h2', null, t(confirmation.kind === 'trust' ? 'confirmTrust' : 'deleteTitle', { name: confirmation.row?.name })),
@@ -332,7 +339,7 @@ window.__ModuleLoader__.load({
             h('p', { className: 'pmcp-caption' }, t('connectionHint')),
             h('ul', { className: 'pmcp-list' }, snapshot.connections.map((connection, index) => h('li', { className: 'pmcp-row', key: `${connection.sessionId || ''}:${connection.serverName}:${index}` },
               h('div', null, h('strong', null, connection.serverName), connection.sessionId ? h('code', { className: 'pmcp-path' }, connection.sessionId) : null),
-              h('span', { className: 'pmcp-badge' }, translatedState(connection.state, t)))))) : null) : null));
+              h('span', { className: 'pmcp-badge' }, translatedState(connection, t)))))) : null) : null));
     }
 
     return {

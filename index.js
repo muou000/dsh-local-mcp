@@ -1,4 +1,4 @@
-import { createController } from './controller.js'
+import { createController, waitForStartup } from './controller.js'
 import { installedRequire } from './runtime.js'
 import { installManagement, isLocalWorkspace } from './management-host.js'
 
@@ -32,10 +32,28 @@ export function inheritedServerNames(ctx, agent) {
   return names
 }
 
+const CODEGRAPH_TOOL = 'mcp__codegraph__codegraph_explore'
+const MISSING_CODEGRAPH = `CodeGraph is configured but ${CODEGRAPH_TOOL} is unavailable. Tell the user and use local search as needed. Check the workspace MCP connection and tool list.`
+
+function registerCodeGraphGuidance(ctx) {
+  ctx.inject(['systemPrompt', 'tools'], inner => {
+    inner.systemPrompt.section({
+      name: 'project-mcp:codegraph',
+      order: inner.systemPrompt.getSectionOrder('MCP_SERVERS'),
+      interpolate: false,
+      // Use the same admission snapshot as this step, not another Agent's tools.
+      text: ({ scope, toolSet }) => inner.tools.get(CODEGRAPH_TOOL, scope, toolSet)
+        ? `Prefer ${CODEGRAPH_TOOL} for indexed workspace source and reuse the returned code. Use grep or read for gaps, stale results, non-indexed files, or required verification.`
+        : `[Project MCP] ${MISSING_CODEGRAPH}`,
+    })
+  })
+}
+
 const connections = {
   name: 'project-mcp-connections',
-  async apply(ctx, { servers, options }) {
+  async apply(ctx, { servers, options, signal }) {
     // Parallel startup has one shared failure boundary: Cordis unwinds all children.
+    const deadline = Date.now() + options.startupTimeoutMs
     await Promise.all(servers.map(async server => {
       const fiber = ctx.plugin(McpClient, {
         ...server,
@@ -43,12 +61,15 @@ const connections = {
         toolCallTimeoutMs: options.toolCallTimeoutMs,
         closeTimeoutMs: options.closeTimeoutMs,
         expandTemplates: true,
-        failOnStartupError: true,
+        // Strict mode disposes the native supervisor before its first retry.
+        failOnStartupError: false,
       })
       await fiber
       // FiberState.ACTIVE = 2 in the pinned Cordis 4.1 runtime (const enum).
       if (fiber.uid === null || fiber.state !== 2) throw new Error(`Project MCP client ${server.serverName} did not activate.`)
+      await waitForStartup(McpClient.connectionStatusOf(fiber), deadline, signal)
     }))
+    if (servers.some(server => server.serverName === 'codegraph')) registerCodeGraphGuidance(ctx)
   },
 }
 
@@ -64,12 +85,13 @@ export async function apply(ctx, config) {
       const workspace = ctx.get('workspaceRegistry')?.list().find(workspace => workspace.path === agent.session.header.cwd || workspace.sessionIds?.includes(agent.session.id))
       return await isLocalWorkspace(ctx, workspace ?? { path: agent.session.header.cwd })
     },
-    mount: (agent, servers, options) => agent.ctx.plugin(connections, { servers, options }),
+    mount: (agent, servers, options, signal) => agent.ctx.plugin(connections, { servers, options, signal }),
+    startupWarning: (agent, names) => names.includes('codegraph') && !ctx.tools.get(CODEGRAPH_TOOL, agent) ? MISSING_CODEGRAPH : undefined,
+    isBlank: agent => ctx.agents.turnBoundaryOf(agent.session).lastTurn === 0,
   })
   ctx.effect(() => () => controller.dispose(), 'project-mcp.owner')
   installManagement(ctx, config, controller)
   // The serial creation hook is awaited before queued input is admitted.
-  ctx.on('agent/created', ({ agent }) => controller.attach(agent))
-  // Existing Agents keep their already assembled capabilities. Reopen to load config.
+  ctx.on('agent/created', ({ agent, signal }) => controller.attach(agent, signal))
   ctx.logger.info('Project MCP enabled for newly created or resumed local sessions. Configure trustedRoots before loading project servers.')
 }

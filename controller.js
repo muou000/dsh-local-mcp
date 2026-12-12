@@ -10,8 +10,35 @@ export async function disposeFiber(fiber) {
   while (fiber.inertia) await fiber.inertia
 }
 
+/** Keep the native supervisor alive for one retry, within the original startup budget. */
+export async function waitForStartup(status, deadline, signal) {
+  signal.throwIfAborted()
+  if (status?.current().state === 'connected') return
+  const remaining = deadline - Date.now()
+  if (!status || remaining <= 0) throw new Error('Project MCP startup unavailable')
+  const { promise, resolve, reject } = Promise.withResolvers()
+  const fail = () => reject(new Error('Project MCP startup failed'))
+  const observe = state => {
+    if (state.state === 'connected') resolve()
+    else if (state.state === 'reconnecting' && state.attempt === 1 && state.nextRetryAtMs < deadline) return
+    else if (state.state !== 'connecting') fail()
+  }
+  const unsubscribe = status.onChange(observe)
+  const timer = setTimeout(fail, remaining)
+  signal.addEventListener('abort', fail, { once: true })
+  try {
+    observe(status.current())
+    await promise
+  } finally {
+    clearTimeout(timer)
+    unsubscribe()
+    signal.removeEventListener('abort', fail)
+  }
+}
+
 /** Dependencies are explicit so lifecycle races can be tested without a Host or model. */
 export function createController({ config, mount, inheritedNames, isLocal, logger,
+  isBlank = () => false, startupWarning,
   discover = discoverConfig, load = loadWorkspaceConfig, canonicalize = realpath }) {
   const records = new Map()
   let closed = false
@@ -25,29 +52,36 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
   }
 
   async function release(record) {
+    record.startup?.abort()
     if (record.fiber) {
       await disposeFiber(record.fiber)
       record.fiber = undefined
     }
   }
 
-  async function initialize(agent, record) {
+  async function initialize(agent, record, ownerSignal, savedRoot) {
+    // Revocation cancels this load, not the Agent. Only a later trusted save
+    // for an idle blank session can start another load on the same record.
+    record.startup = new AbortController()
+    const signal = ownerSignal ? AbortSignal.any([record.startup.signal, ownerSignal]) : record.startup.signal
     try {
       if (!await isLocal(agent)) return
       const anchor = agent.session.header.cwd
       if (!anchor || !isAbsolute(anchor)) return
       const found = await discover(anchor)
-      if (!found || record.stopped || closed) return
+      if (!found || signal.aborted) return
       const root = await canonicalize(found.root)
+      if (savedRoot && root !== savedRoot) return
       record.root = root
       const roots = typeof config.trustedRoots?.get === 'function' ? config.trustedRoots.get() : config.trustedRoots
       const trusted = await Promise.all(roots.map(async value => {
         if (!isAbsolute(value)) return undefined
         try { return await canonicalize(value) } catch { return undefined }
       }))
-      if (record.stopped || closed) return
+      if (signal.aborted) return
       if (!trusted.includes(root)) {
-        await notify(agent, `Skipped untrusted project ${root}. Add this exact directory to the Project MCP plugin's trustedRoots setting, then create a new session or restart the Host and resume this one.`)
+        if (savedRoot) return
+        await notify(agent, `Skipped untrusted project ${root} at startup. If still untrusted, use the workspace menu > Manage MCP > Trust this workspace or add the exact directory to trustedRoots. For an existing conversation, create a new session or restart the Host and resume.`)
         return
       }
       // Read after trust, and validate the complete document before mounting any server.
@@ -55,7 +89,7 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
       if (!workspace || await canonicalize(workspace.root) !== root || workspace.path !== found.path) {
         throw new ConfigError('Project MCP configuration changed during discovery; reopen the session.')
       }
-      if (record.stopped || closed || workspace.servers.length === 0) return
+      if (signal.aborted || workspace.servers.length === 0) return
       const names = inheritedNames(agent)
       const conflicts = workspace.servers.filter(server => names.has(server.serverName)).map(server => server.serverName)
       if (conflicts.length) {
@@ -63,15 +97,18 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
         return
       }
       record.servers = workspace.servers.map(server => server.serverName)
-      record.fiber = mount(agent, workspace.servers, config)
+      record.fiber = mount(agent, workspace.servers, config, signal)
       // Store the handle before awaiting so unload can interrupt startup immediately.
       await record.fiber
-      if (record.stopped || closed) { await release(record); return }
+      if (signal.aborted) { await release(record); return }
       if (record.fiber.uid === null || record.fiber.state !== 2) throw new Error('Project MCP owner did not activate')
+      const warning = startupWarning?.(agent, record.servers)
+      if (warning) return notify(agent, warning)
       logger.info(`Project MCP ready for ${agent.session.id}: ${workspace.servers.map(server => server.serverName).join(', ')} (${workspace.path})`)
     } catch (error) {
+      const interrupted = signal.aborted
       await release(record)
-      if (record.stopped || closed) return
+      if (record.stopped || closed || interrupted || ownerSignal?.aborted) return
       const detail = error instanceof ConfigError
         ? `${error.message}${error.path ? ` File: ${error.path}.` : ''} Fix the configuration, then create a new session or restart the Host and resume this one.`
         : 'A project MCP server failed to initialize. Check the Host MCP diagnostics and project configuration, then create a new session or restart the Host and resume this one.'
@@ -79,7 +116,7 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
     }
   }
 
-  function attach(agent) {
+  function attach(agent, signal) {
     if (closed) return Promise.resolve()
     if (records.has(agent)) return records.get(agent).ready
     const record = { stopped: false, fiber: undefined, ready: undefined }
@@ -91,7 +128,7 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
       await record.ready
       records.delete(agent)
     }, 'project-mcp.agent')
-    record.ready = initialize(agent, record)
+    record.ready = initialize(agent, record, signal)
     return record.ready
   }
 
@@ -107,6 +144,24 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
     })()
   }
 
+  // DSH may create the empty tab long before the project is configured. Never
+  // replace a live group or change the capabilities of a conversation in use.
+  async function prepareBlank(root) {
+    await Promise.all([...records].map(([agent, record]) => {
+      if (agent.session.header.cwd !== root || record.stopped || record.fiber) return
+      // Queue concurrent saves behind this Agent's discovery. Maintenance keeps
+      // a first message arriving during startup queued until discovery settles.
+      record.ready = record.ready.then(() => {
+        if (closed || record.stopped || record.fiber || !isBlank(agent)) return
+        return agent.runMaintenance(signal => initialize(agent, record, signal, root))
+      }).catch(() => {
+        // A busy Agent can refuse maintenance. The configuration is already saved.
+        logger.warn(`Project MCP could not prepare session ${agent.session.id}. Reopen it to load the saved configuration.`)
+      })
+      return record.ready
+    }))
+  }
+
   function snapshot() {
     return [...records.entries()].filter(([, record]) => record.fiber && !record.stopped).map(([agent, record]) => ({
       agent, sessionId: agent.session.id, root: record.root, serverNames: [...(record.servers ?? [])],
@@ -115,10 +170,9 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
 
   async function revoke(root) {
     const affected = [...records.values()].filter(record => record.root === root)
-    for (const record of affected) record.stopped = true
     await Promise.all(affected.map(release))
     await Promise.all(affected.map(record => record.ready))
   }
 
-  return { attach, dispose, snapshot, revoke }
+  return { attach, dispose, snapshot, revoke, prepareBlank }
 }

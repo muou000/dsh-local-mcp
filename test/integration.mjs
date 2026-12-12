@@ -55,7 +55,7 @@ try {
   await root.plugin(require('@deepseek-ai/dsh-mcp-resources').default)
   await root.plugin(require('@deepseek-ai/dsh-fs-local').default)
   root.provide('agents', {}) // Exercise the public serial creation event without an LLM driver.
-  const projects = await Promise.all(['a', 'b', 'conflict', 'broken', 'http'].map(async name => {
+  const projects = await Promise.all(['a', 'b', 'conflict', 'broken', 'http', 'retry', 'empty'].map(async name => {
     const project = join(directory, name)
     await mkdir(join(project, '.dsh'), { recursive: true })
     return project
@@ -67,6 +67,8 @@ try {
   await save(projects[2], { global: server('conflict') })
   await save(projects[3], { good: server('rollback'), bad: { transport: 'stdio', command: join(directory, 'missing-executable') } })
   await save(projects[4], { network: { transport: 'streamable-http', url: `http://127.0.0.1:${http.address().port}/mcp`, headers: { Authorization: 'Bearer ${env:DSH_LOCAL_MCP_TEST_TOKEN}' } } })
+  await save(projects[5], { codegraph: server('flaky'), other: server('other') })
+  await save(projects[6], { codegraph: server('resources-only'), docs: server('resources-only'), other: server('other') })
   const globalFiber = root.plugin(McpClient, { ...server('global'), serverName: 'global', cwd: directory, startupTimeoutMs: 5000, failOnStartupError: true })
   await globalFiber
   plugin = root.plugin(Plugin, { trustedRoots: projects, startupTimeoutMs: 5000, closeTimeoutMs: 1000 })
@@ -117,14 +119,39 @@ try {
   assert.ok(notices.find(n => n.agent === broken && n.text.includes('failed to initialize')))
   assert.equal(root.tools.get('mcp__good__identity', broken), undefined)
   assert.equal(root.tools.get('mcp__bad__identity', broken), undefined)
+  const retry = await createAgent(projects[5])
+  const explore = 'mcp__codegraph__codegraph_explore'
+  const toolSet = await root.tools.resolve({ agent: retry, signal: AbortSignal.timeout(5000) })
+  try {
+    const first = await root.systemPrompt.assemble({ scope: retry, toolSet })
+    assert.ok(first.tools.some(tool => tool.name === explore), 'first step must include CodeGraph after transient discovery failure')
+    assert.ok(first.sections.some(section => section.text.includes(`Prefer ${explore}`)))
+    const result = await root.tools.get(explore, retry, toolSet).execute({}, { agent: retry, signal: AbortSignal.timeout(5000) })
+    assert.equal(JSON.parse(result.content[0].text).marker, 'flaky')
+    assert.ok(!pa.sections.some(section => section.text.includes(explore)))
+    assert.equal(notices.some(n => n.agent === retry), false)
+    assert.equal((await identity(retry, 'other')).marker, 'other')
+  } finally { toolSet.dispose() }
+  const empty = await createAgent(projects[6])
+  assert.equal((await identity(empty, 'other')).marker, 'other')
+  assert.equal(root.tools.get(explore, empty), undefined)
+  const fallback = await root.systemPrompt.assemble({ scope: empty })
+  assert.ok(fallback.sections.some(section => section.text.includes(`${explore} is unavailable`)))
+  assert.ok(!fallback.sections.some(section => section.text.includes(`Prefer ${explore}`)))
+  const warnings = notices.filter(n => n.agent === empty)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0].text, /codegraph_explore/)
+  assert.doesNotMatch(warnings[0].text, /docs/)
   await disposeFiber(plugin)
+  assert.equal(root.tools.get(explore, retry), undefined)
+  assert.ok(!(await root.systemPrompt.assemble({ scope: retry })).sections.some(s => s.text.includes(explore)))
   assert.equal(root.tools.get('mcp__same__identity', b), undefined)
   assert.equal(root.tools.get('read_mcp_resource', b), root.tools.get('read_mcp_resource'))
   assert.equal((await identity(b, 'global')).marker, 'global')
   const finalPrompt = await root.systemPrompt.assemble({ scope: b })
   assert.ok(!finalPrompt.sections.some(s => s.text.includes('Workspace fixture: b')))
   assert.throws(() => process.kill(ib.pid, 0), /ESRCH|not found/i)
-  console.log('PASS: real DSH MCP startup, independent same-name tools/cwd/processes, scoped resources and instructions, child/resume composition, collision refusal, startup rollback, Agent disposal, plugin unload and process cleanup.')
+  console.log('PASS: real DSH MCP startup, independent same-name tools/cwd/processes, scoped resources and instructions, child/resume composition, collision refusal, startup retry and rollback, CodeGraph first-step availability and fallback, Agent disposal, plugin unload and process cleanup.')
 } finally {
   if (plugin) await disposeFiber(plugin)
   await Promise.all(scopes.map(scope => scope.dispose()))

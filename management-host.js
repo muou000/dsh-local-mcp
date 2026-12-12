@@ -150,7 +150,7 @@ export async function assertToolWriteAccess(ctx, service, request, exec) {
 export function registerManagementTool(ctx, service) {
   ctx.tools.register({
     name: 'project_mcp_manage',
-    description: 'Read or edit workspace or global MCP servers through the same service as the MCP management UI. Read results hide environment/header values. Trust grants are user-only and cannot be changed by this tool. Workspace writes apply to new/resumed Agents.',
+    description: 'Read or edit workspace or global MCP servers through the same service as the MCP management UI. Read results hide environment/header values. Trust grants are user-only and cannot be changed by this tool. Workspace writes apply to new/resumed Agents and empty sessions without project connections.',
     parameters: {
       type: 'object', properties: {
         action: { type: 'string', enum: ['read', 'upsert', 'remove', 'set_enabled'] },
@@ -199,13 +199,18 @@ export function installManagement(ctx, config, controller) {
         for (const record of controller.snapshot().filter(record => record.root === root)) {
           for (const fiber of inner.registry.get(McpClient)?.fibers ?? []) {
             if (fiber.uid !== null && scopeOf(fiber.ctx) === record.agent && record.serverNames.includes(fiber.config.serverName)) {
-              result.push({ sessionId: record.sessionId, serverName: fiber.config.serverName, state: McpClient.connectionStatusOf(fiber)?.current().state ?? 'connecting' })
+              const status = McpClient.connectionStatusOf(fiber)?.current()
+              result.push({
+                sessionId: record.sessionId, serverName: fiber.config.serverName, state: status?.state ?? 'connecting',
+                ...(status?.state === 'connected' ? { toolCount: status.toolCount } : {}),
+              })
             }
           }
         }
         return result
       },
       revoke: root => controller.revoke(root),
+      prepareBlank: root => controller.prepareBlank(root),
       async saveTrust(root, enabled) {
         const editor = inner.get('configEditor')
         if (!editor || !ownerEntry) throw problem('settings-unavailable', '当前运行方式不支持保存项目信任设置。')

@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline'
+import { existsSync, writeFileSync } from 'node:fs'
 
 const marker = process.env.MCP_FIXTURE_MARKER ?? 'fixture'
 const identity = () => ({ marker, cwd: process.cwd(), pid: process.pid })
@@ -6,7 +7,16 @@ function result(request) {
   switch (request.method) {
     case 'initialize': return { protocolVersion: request.params.protocolVersion, capabilities: { tools: {}, resources: {} }, serverInfo: { name: 'project-mcp-test', version: '1.0.0' }, instructions: `Workspace fixture: ${marker}` }
     case 'ping': return {}
-    case 'tools/list': return { tools: [{ name: 'identity', description: 'Read fixture project identity', inputSchema: { type: 'object', properties: {} } }] }
+    case 'tools/list': {
+      // Fail during discovery, not during the SDK's short-lived protocol probe.
+      if (marker === 'flaky' && !existsSync('discovery-attempted')) {
+        writeFileSync('discovery-attempted', '')
+        process.exit(1)
+      }
+      if (marker === 'resources-only') return { tools: [] }
+      const name = marker === 'flaky' ? 'codegraph_explore' : 'identity'
+      return { tools: [{ name, description: 'Read fixture project identity', inputSchema: { type: 'object', properties: {} } }] }
+    }
     case 'tools/call': return { content: [{ type: 'text', text: JSON.stringify(identity()) }] }
     case 'resources/list': return { resources: [{ uri: 'fixture://identity', name: marker }] }
     case 'resources/templates/list': return { resourceTemplates: [] }

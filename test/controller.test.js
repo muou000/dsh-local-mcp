@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve } from 'node:path'
-import { createController } from '../controller.js'
+import { createController, waitForStartup } from '../controller.js'
 import { ConfigError } from '../config.js'
 
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
@@ -142,5 +142,82 @@ test('revoking trust interrupts pending startup and leaves no exposed connection
   await controller.revoke(resolve('fixture')); await attach
   assert.equal(fiber.state, 4); assert.deepEqual(controller.snapshot(), [])
   assert.equal(a.notices.length, 0)
+  await controller.dispose()
+})
+
+function retryStatus() {
+  const listeners = new Set()
+  let current = { state: 'reconnecting', attempt: 1, nextRetryAtMs: Date.now() + 500 }
+  return {
+    current: () => current, listeners,
+    onChange(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    publish(next) { current = next; for (const fn of listeners) fn(next) },
+  }
+}
+
+test('startup allows only one scheduled retry and releases all observers', async () => {
+  const signal = new AbortController().signal
+  for (const next of [
+    { state: 'connected', toolCount: 0 },
+    { state: 'reconnecting', attempt: 2, nextRetryAtMs: Date.now() + 1000 },
+    { state: 'failed', reason: 'unclosed-generation' },
+    { state: 'waiting-credentials', lastError: 'secret' },
+    { state: 'closed' },
+  ]) {
+    const status = retryStatus()
+    const waiting = waitForStartup(status, Date.now() + 5000, signal)
+    status.publish({ state: 'connecting', attempt: 1 })
+    status.publish(next)
+    if (next.state === 'connected') await waiting
+    else await assert.rejects(waiting, { message: 'Project MCP startup failed' })
+    assert.equal(status.listeners.size, 0)
+  }
+})
+
+test('a retry must fit the remaining startup deadline, including its handshake', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const status = retryStatus(), signal = new AbortController().signal
+  await assert.rejects(waitForStartup(status, 1400, signal))
+  const waiting = waitForStartup(status, 1800, signal)
+  status.publish({ state: 'connecting', attempt: 1 })
+  t.mock.timers.tick(800)
+  await assert.rejects(waiting)
+  assert.equal(status.listeners.size, 0)
+})
+
+test('revocation during retry removes the observer and suppresses a failure notice', async () => {
+  const status = retryStatus(), started = deferred()
+  const { controller } = setup({ mount(_agent, _servers, _config, signal) {
+    const pending = waitForStartup(status, Date.now() + 5000, signal)
+    started.resolve()
+    return Object.assign(pending, { dispose() {} })
+  } })
+  const a = agent(), ready = controller.attach(a)
+  await started.promise
+  assert.equal(status.listeners.size, 1)
+  await controller.revoke(resolve('fixture'))
+  await ready
+  assert.equal(status.listeners.size, 0)
+  assert.deepEqual(controller.snapshot(), [])
+  assert.deepEqual(a.notices, [])
+  await controller.dispose()
+})
+
+test('concurrent saves only initialize a matching idle blank session once', async () => {
+  const root = resolve('fixture')
+  let configured = false, reservations = 0
+  const { controller, mounted } = setup({
+    discover: async () => configured ? { root, path: resolve(root, '.dsh/mcp.json') } : null,
+    isBlank: () => true,
+  })
+  const a = agent(), busy = agent(), other = agent(resolve('different'))
+  a.runMaintenance = other.runMaintenance = task => { reservations++; return task(new AbortController().signal) }
+  busy.runMaintenance = () => { throw Error('busy') }
+  await Promise.all([a, busy, other].map(item => controller.attach(item)))
+  configured = true
+  await Promise.all([controller.prepareBlank(root), controller.prepareBlank(root)])
+  assert.equal(reservations, 1)
+  assert.equal(mounted.length, 1)
+  assert.equal(controller.snapshot()[0].agent, a)
   await controller.dispose()
 })

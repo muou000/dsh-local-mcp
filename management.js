@@ -118,6 +118,7 @@ export class McpManagement {
       if ((await this.localDocument(location)).revision !== current.revision) fail('conflict', '配置刚被修改，请刷新后重试。')
       await this.deps.writeFileAtomic(location.path, text, { mode: 0o600 })
     }, { signal })
+    if (await this.deps.isTrusted(location.root)) await this.deps.prepareBlank?.(location.root)
     return this.getWorkspace(request.workspaceId, signal)
   }
 
@@ -200,6 +201,7 @@ export class McpManagement {
     signal?.throwIfAborted()
     await this.deps.saveTrust(location.root, request.trusted)
     if (!request.trusted) await this.deps.revoke(location.root)
+    else await this.deps.prepareBlank?.(location.root)
     return this.getWorkspace(request.workspaceId, signal)
   }
 }
