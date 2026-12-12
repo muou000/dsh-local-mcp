@@ -17,7 +17,8 @@ assert.equal(pkg.publishConfig.registry, 'https://registry.npmjs.org')
 assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml')
 assert.equal(pkg.dsh.client.platform, 'web')
 assert.equal(pkg.exports['./client'], './client.js')
-assert.ok(read('client.js').includes(`id: '${pkg.name}'`), 'Client factory id must match the npm package')
+const client = read('client.js')
+assert.ok(client.includes(`id: '${pkg.name}'`), 'Client factory id must match the npm package')
 assert.ok(read('cordis.patch.yml').includes(`name: '${pkg.name}'`), 'Bundle patch must mount this package')
 assert.ok(read('LICENSE').includes('MIT License'))
 
@@ -46,9 +47,18 @@ for (const file of packaged) {
     assert.ok(packaged.has(dependency), `${file} imports an unpackaged module: ${dependency}`)
   }
 }
-const en = JSON.parse(read('locale/en.json')), zh = JSON.parse(read('locale/zh.json'))
-assert.deepEqual(Object.keys(en.ui).sort(), Object.keys(zh.ui).sort())
-for (const locale of [en, zh]) assert.ok(locale.meta.title && locale.meta.description)
+const { en, zh } = JSON.parse(client.match(/const dictionaries = (\{[\s\S]*?\n    \});/)[1])
+assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort())
+const placeholders = text => (text.match(/\{[^{}]+\}/g) ?? []).sort()
+for (const key of Object.keys(en)) {
+  assert.ok(en[key].trim() && zh[key].trim(), `Empty translation: ${key}`)
+  assert.deepEqual(placeholders(en[key]), placeholders(zh[key]), `Mismatched placeholders: ${key}`)
+}
+for (const [, key] of client.matchAll(/\bt\('([^']+)'/g)) assert.ok(Object.hasOwn(en, key), `Missing translation: ${key}`)
+for (const lang of ['en', 'zh']) {
+  const { meta } = JSON.parse(read(`locale/${lang}.json`))
+  assert.ok(meta.title && meta.description)
+}
 const svg = read(pkg.exports['./icon'].replace(/^\.\//, ''))
 assert.match(svg, /<svg\b/)
 assert.ok(!/<(?:script|foreignObject|image|style)\b/i.test(svg), 'Plugin icon must be self-contained')
@@ -61,4 +71,4 @@ for (const file of syntaxFiles) {
   if (result.error) throw result.error
   assert.equal(result.status, 0, `Syntax check failed: ${file}`)
 }
-console.log(`Package checks passed: ${pkg.name}@${pkg.version}, ${packaged.size} shipped files, ${Object.keys(zh.ui).length} translated UI keys.`)
+console.log(`Package checks passed: ${pkg.name}@${pkg.version}, ${packaged.size} shipped files, ${Object.keys(zh).length} translated UI keys.`)
