@@ -1,6 +1,6 @@
 {
   "name": "@muou000/dsh-local-mcp",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Visual management of global and workspace MCP servers with isolated project connections.",
   "type": "module",
   "license": "MIT",

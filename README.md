@@ -1,10 +1,10 @@
 # 项目 MCP（DSH Local MCP）
 
-[GitHub](https://github.com/muou000/dsh-local-mcp) · [CI](https://github.com/muou000/dsh-local-mcp/actions/workflows/ci.yml) · npm 包名：`@muou000/dsh-local-mcp`
+[GitHub](https://github.com/muou000/dsh-local-mcp) · [CI](https://github.com/muou000/dsh-local-mcp/actions/workflows/ci.yml) · [npm](https://www.npmjs.com/package/@muou000/dsh-local-mcp)
 
 按工作区配置为每个 Agent 单独挂载 DSH MCP client，支持全局和工作区的可视化 MCP 管理。适配 **DSH 0.2.2-rc.5**，无需修改 DSH 核心。项目之间可复用服务名称，同时使用不同的命令、地址、环境变量和工作目录。
 
-**0.2.1** 修复首次连接失败或先打开空白会话再配置 MCP 时首轮缺少工具的问题。管理页显示已注册工具数，项目 CodeGraph 工具缺失时会给出提示。
+**0.2.2** 修复初次握手取消、并发关闭和重新授权时的连接问题。管理页会保留编辑草稿、核对保存冲突，并汇总多会话连接状态。全局服务即使尚未出现在状态列表中，也不会被同名新增操作覆盖。
 
 ## 图形化管理
 
@@ -15,7 +15,9 @@
 - **项目信任：** 创建本地配置后，点击“信任此工作区”并确认，允许此项目声明的 MCP 在 Host 上运行。取消信任会立即停止该配置根目录的现有项目连接。信任和配置保存相互独立，新增服务不会自动授权项目。
 - **生效时机：** 在管理页保存已信任的工作区配置或确认信任时，插件也会为该根目录下尚未开始对话、没有项目连接的空白 Agent 加载服务。已开始对话或已有项目连接的会话请新建，或重启 Host 后恢复。普通刷新只读取配置与状态，不重建连接。
 
-表单提供名称、连接方式、命令、参数、工作目录、服务器地址、环境变量和请求头。环境变量及请求头保持凭据引用，不需要展开秘密再保存。保存冲突时会提示刷新，保留正在编辑的草稿。
+表单提供名称、连接方式、命令、参数、工作目录、服务器地址、环境变量和请求头。环境变量及请求头保持凭据引用，不需要展开秘密再保存。
+
+在同一工作区管理面板内切换项目时，草稿按工作区暂存在内存中；关闭面板不会持久化。保存冲突后点击“刷新”：若只有其他服务发生变化，可继续保存；若当前服务已被修改或删除，会保留草稿并阻止覆盖。核对后可放弃草稿、载入最新配置，或取消编辑。刷新会关闭先前的删除或信任确认。
 
 插件注册的全局服务只读，由其所属插件管理。来自继承配置的全局服务可以编辑或停用，但不能在此改名或删除。若当前工作区继承父目录配置，会单独显示只读来源；新增本地文件会替代这组继承配置，不修改父目录文件，也不会自动授权父目录。
 
@@ -23,7 +25,7 @@
 
 ## 安装与手动配置
 
-npm 版本发布后，可在 DSH 的 **插件 → 添加插件** 中输入 `@muou000/dsh-local-mcp` 安装。开发或尚未发布时，在同一入口选择本仓库的绝对目录。
+在 DSH 的 **插件 → 添加插件** 中输入 `@muou000/dsh-local-mcp` 安装 npm 版本。本地开发时，在同一入口选择本仓库的绝对目录。
 
 插件名称为“项目 MCP”，插件条目 ID 为 `local-project-mcp`。本地目录安装链接到源码；修改插件 JavaScript 后需要重启 Host 才能加载新的模块。
 
@@ -123,7 +125,7 @@ npm run check
 npm test
 ```
 
-普通推送和 PR 会在 Windows、Ubuntu 的 GitHub runner 上执行检查、测试和 npm tarball 验证。推送与包版本匹配的 `v*` 标签才会触发 npm 发布；首次认证和长期 OIDC 配置见[发布说明](https://github.com/muou000/dsh-local-mcp/blob/main/docs/PUBLISHING.md)。日常提交不会自动发布 npm 版本。
+普通推送和 PR 会在 Windows、Ubuntu 的 GitHub runner 上执行检查、测试和 npm tarball 验证。推送与包版本匹配的 `v*` 标签才会通过 OIDC 发布到 npm，详见[发布说明](https://github.com/muou000/dsh-local-mcp/blob/main/docs/PUBLISHING.md)。
 
 在 DSH 的 Windows 会话终端中运行已安装版本的集成测试：
 
