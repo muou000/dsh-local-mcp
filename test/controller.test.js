@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { resolve } from 'node:path'
-import { createController, waitForStartup } from '../controller.js'
+import { createController, startupFailureDetail, waitForStartup } from '../controller.js'
 import { ConfigError } from '../config.js'
 
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
@@ -188,6 +188,21 @@ function retryStatus() {
     publish(next) { current = next; for (const fn of listeners) fn(next) },
   }
 }
+
+test('startup failure details include safe server state but omit upstream diagnostics', () => {
+  const cases = [
+    [{ state: 'failed', reason: 'reconnect-disabled', lastError: 'Bearer top-secret' }, /failed \(reconnect-disabled\)/],
+    [{ state: 'waiting-credentials', lastError: 'credential value top-secret' }, /waiting for credentials/],
+    [{ state: 'waiting-authorization', reason: 'missing', lastError: 'token top-secret' }, /waiting for authorization \(missing\)/],
+    [{ state: 'reconnecting', attempt: 2, lastError: 'token top-secret' }, /reconnecting \(attempt 2\)/],
+  ]
+  for (const [current, expected] of cases) {
+    const detail = startupFailureDetail('codegraph', { current: () => current })
+    assert.match(detail, /codegraph/)
+    assert.match(detail, expected)
+    assert.doesNotMatch(detail, /top-secret|Bearer|credential value|lastError/)
+  }
+})
 
 test('startup allows only one scheduled retry and releases all observers', async () => {
   const signal = new AbortController().signal

@@ -65,11 +65,18 @@ export async function discoverConfig(anchor) {
 
   let root = anchorInfo.isDirectory() ? absolute : dirname(absolute);
   for (;;) {
-    const path = join(root, '.dsh', 'mcp.json');
-    const info = await maybeStat(path);
-    if (info) {
-      if (!info.isFile()) fail('The MCP configuration must be a regular file.', path);
-      return { root, path };
+    const directory = join(root, '.dsh');
+    const directoryInfo = await maybeStat(directory, { link: true });
+    if (directoryInfo) {
+      if (directoryInfo.isSymbolicLink()) fail('The .dsh directory must not be a symbolic link.', directory);
+      if (!directoryInfo.isDirectory()) fail('The .dsh path must be a directory.', directory);
+      const path = join(directory, 'mcp.json');
+      const info = await maybeStat(path, { link: true });
+      if (info) {
+        if (info.isSymbolicLink()) fail('The MCP configuration must not be a symbolic link.', path);
+        if (!info.isFile()) fail('The MCP configuration must be a regular file.', path);
+        return { root, path };
+      }
     }
     if (await maybeStat(join(root, '.git'), { link: true })) return null;
     const parent = dirname(root);
@@ -225,9 +232,14 @@ function expandMap(value, env, path, field, { header = false } = {}) {
 export async function readConfigText(path) {
   let file;
   try {
+    const before = await regularConfigFile(path);
     file = await open(path, 'r');
     const info = await file.stat();
     if (!info.isFile()) fail('The MCP configuration must be a regular file.', path);
+    const after = await regularConfigFile(path);
+    if (!sameFile(info, before) || !sameFile(info, after)) {
+      fail('The MCP configuration changed while opening; please retry.', path);
+    }
     if (info.size > MAX_CONFIG_BYTES) fail('The MCP configuration exceeds the 1 MiB size limit.', path);
     // One extra byte detects a concurrent append without reserving 1 MiB for tiny files.
     const buffer = Buffer.alloc(info.size + 1);
@@ -250,6 +262,22 @@ export async function readConfigText(path) {
   } finally {
     if (file) await file.close().catch(() => {});
   }
+}
+
+async function regularConfigFile(path) {
+  const directory = await maybeStat(dirname(path), { link: true });
+  if (!directory || directory.isSymbolicLink() || !directory.isDirectory()) {
+    fail('The .dsh configuration directory must be a regular directory.', path);
+  }
+  const file = await maybeStat(path, { link: true });
+  if (!file || file.isSymbolicLink() || !file.isFile()) {
+    fail('The MCP configuration must be a regular file.', path);
+  }
+  return file;
+}
+
+function sameFile(left, right) {
+  return left.dev === right.dev && left.ino === right.ino;
 }
 
 /**

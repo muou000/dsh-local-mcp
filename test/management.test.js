@@ -175,8 +175,8 @@ test('management failures and agent projections do not echo literal secrets', as
   assert.equal(projected.servers[0].config.env.A, '[redacted]')
   assert.equal(view.servers[0].config.env.A, 'literal-secret ${credential:API_TOKEN}')
   assert.doesNotMatch(publicFailure(Error('literal-secret')).message, /literal-secret/)
-  const http = redactView({ ...view, servers: [{ name: 'http', config: { url: 'https://user:password@example.invalid/mcp?token=literal-secret' } }] })
-  assert.doesNotMatch(JSON.stringify(http), /literal-secret|password/)
+  const http = redactView({ ...view, servers: [{ name: 'http', config: { url: 'https://user:password@example.invalid/mcp?token=literal-secret#access_token=fragment-secret' } }] })
+  assert.doesNotMatch(JSON.stringify(http), /literal-secret|fragment-secret|password/)
 })
 
 test('requests reject extra fields, unsupported scopes and invalid status types', async t => {

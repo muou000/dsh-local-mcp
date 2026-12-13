@@ -17,12 +17,17 @@ let Plugin
 try { Plugin = await import('../index.js') }
 finally { process.env.DSH_INSTALL_DIR = installation }
 const McpClient = require('@deepseek-ai/dsh-mcp-client')
-const { Session, SessionId } = require('@deepseek-ai/dsh-session')
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'mcp-server.mjs')
 const directory = await realpath(await mkdtemp(join(tmpdir(), 'dsh-project-mcp-integration-')))
 const root = new Context()
 const scopes = []
 const notices = []
+root.provide('agents', {})
+root.provide('sessionProjections', {
+  async register() {
+    return { stateOf: () => ({ sections: [], complete: false, needsRebuild: false }), async dispose() {} }
+  },
+})
 const deadline = setTimeout(() => { console.error('Integration test deadline exceeded'); process.exit(1) }, 45000)
 let plugin
 let http
@@ -56,10 +61,9 @@ try {
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve))
   await root.plugin(require('@deepseek-ai/dsh-system-prompt').default, { includeHarnessIdentity: false })
   await root.plugin(require('@deepseek-ai/dsh-tools').default)
-  await root.plugin(require('@deepseek-ai/dsh-tool-executor-native'))
+  await root.plugin(require('@deepseek-ai/dsh-tool-registry-native'))
   await root.plugin(require('@deepseek-ai/dsh-mcp-resources').default)
   await root.plugin(require('@deepseek-ai/dsh-fs-local').default)
-  root.provide('agents', {}) // Exercise the public serial creation event without an LLM driver.
   const projects = await Promise.all(['a', 'b', 'conflict', 'broken', 'http', 'retry', 'empty'].map(async name => {
     const project = join(directory, name)
     await mkdir(join(project, '.dsh'), { recursive: true })
@@ -80,9 +84,8 @@ try {
   await plugin
   assert.equal(plugin.state, 2)
   async function createAgent(project, signal) {
-    const notificationLog = Session.create(SessionId(crypto.randomUUID()))
     const a = { session: { id: crypto.randomUUID(), header: { cwd: project } }, inject(message) {
-      notificationLog.append('user/message', message, { surfaceOp: 'append' })
+      assert.equal(message.role, 'user')
       notices.push({ agent: this, text: message.content[0].text })
     } }
     const scope = createScope(root, a); scopes.push(scope); a.ctx = scope.ctx
@@ -128,22 +131,22 @@ try {
   assert.ok(notices.find(n => n.agent === conflict && n.text.includes('already belong')))
   assert.equal((await identity(conflict, 'global')).marker, 'global')
   const broken = await createAgent(projects[3])
-  assert.ok(notices.find(n => n.agent === broken && n.text.includes('failed to initialize')))
+  const startupNotice = notices.find(n => n.agent === broken && n.text.includes('failed to initialize'))
+  assert.ok(startupNotice)
+  assert.match(startupNotice.text, /bad \(connection status: (failed|waiting|connecting|reconnecting|closed|status unavailable)/)
+  assert.doesNotMatch(startupNotice.text, /lastError|token-super-secret/)
   assert.equal(root.tools.get('mcp__good__identity', broken), undefined)
   assert.equal(root.tools.get('mcp__bad__identity', broken), undefined)
   const retry = await createAgent(projects[5])
   const explore = 'mcp__codegraph__codegraph_explore'
-  const toolSet = await root.tools.resolve({ agent: retry, signal: AbortSignal.timeout(5000) })
-  try {
-    const first = await root.systemPrompt.assemble({ scope: retry, toolSet })
-    assert.ok(first.tools.some(tool => tool.name === explore), 'first step must include CodeGraph after transient discovery failure')
-    assert.ok(first.sections.some(section => section.text.includes(`Prefer ${explore}`)))
-    const result = await root.tools.get(explore, retry, toolSet).execute({}, { agent: retry, signal: AbortSignal.timeout(5000) })
-    assert.equal(JSON.parse(result.content[0].text).marker, 'flaky')
-    assert.ok(!pa.sections.some(section => section.text.includes(explore)))
-    assert.equal(notices.some(n => n.agent === retry), false)
-    assert.equal((await identity(retry, 'other')).marker, 'other')
-  } finally { toolSet.dispose() }
+  const first = await root.systemPrompt.assemble({ scope: retry })
+  assert.ok(first.tools.some(tool => tool.name === explore), 'first step must include CodeGraph after transient discovery failure')
+  assert.ok(first.sections.some(section => section.text.includes(`Prefer ${explore}`)))
+  const result = await root.tools.get(explore, retry).execute({}, { agent: retry, signal: AbortSignal.timeout(5000) })
+  assert.equal(JSON.parse(result.content[0].text).marker, 'flaky')
+  assert.ok(!pa.sections.some(section => section.text.includes(explore)))
+  assert.equal(notices.some(n => n.agent === retry), false)
+  assert.equal((await identity(retry, 'other')).marker, 'other')
   const empty = await createAgent(projects[6])
   assert.equal((await identity(empty, 'other')).marker, 'other')
   assert.equal(root.tools.get(explore, empty), undefined)

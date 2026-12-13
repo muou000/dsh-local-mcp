@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ConfigError, discoverConfig, loadWorkspaceConfig } from '../config.js';
@@ -88,6 +88,37 @@ test('invalid anchor and non-file configuration paths produce ConfigError', asyn
   }
   await mkdir(join(root, '.dsh', 'mcp.json'), { recursive: true });
   await assert.rejects(discoverConfig(root), /regular file/);
+});
+
+test('discovery rejects symbolic links for the .dsh directory and MCP file', async (t) => {
+  const root = await fixture(t);
+  const outside = await mkdtemp(join(tmpdir(), 'dsh-local-mcp-outside-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  const target = await putConfig(outside, { mcpServers: {} });
+  const localDirectory = join(root, '.dsh');
+  await mkdir(localDirectory);
+  try {
+    await symlink(target, join(localDirectory, 'mcp.json'), 'file');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) {
+      t.skip('This platform does not permit creating symbolic links.');
+      return;
+    }
+    throw error;
+  }
+  await assert.rejects(discoverConfig(root), /must not be a symbolic link/);
+  await rm(localDirectory, { recursive: true });
+  try {
+    await symlink(join(outside, '.dsh'), localDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) {
+      t.skip('This platform does not permit creating directory symbolic links.');
+      return;
+    }
+    throw error;
+  }
+  await assert.rejects(discoverConfig(root), /must not be a symbolic link/);
+  await assert.rejects(loadWorkspaceConfig(root), /must not be a symbolic link/);
 });
 
 test('loads all supported transports into the agreed client shape', async (t) => {

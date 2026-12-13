@@ -36,6 +36,26 @@ export async function waitForStartup(status, deadline, signal) {
   }
 }
 
+/** Describe a failed MCP startup using status fields, never upstream error text. */
+export function startupFailureDetail(serverName, status) {
+  const current = status?.current?.()
+  const attempts = Number.isSafeInteger(current?.attempt) && current.attempt >= 0
+    ? ` (attempt ${current.attempt})`
+    : ''
+  let state
+  switch (current?.state) {
+    case 'failed': state = `failed (${current.reason})`; break
+    case 'waiting-credentials': state = 'waiting for credentials'; break
+    case 'waiting-authorization': state = `waiting for authorization (${current.reason})`; break
+    case 'reconnecting': state = `reconnecting${attempts}`; break
+    case 'connecting': state = `connecting${attempts}`; break
+    case 'connected': state = 'connected before startup completed'; break
+    case 'closed': state = 'closed during startup'; break
+    default: state = 'status unavailable'; break
+  }
+  return `A project MCP server failed to initialize: ${serverName} (connection status: ${state}).`
+}
+
 /** Dependencies are explicit so lifecycle races can be tested without a Host or model. */
 export function createController({ config, mount, inheritedNames, isLocal, logger,
   isBlank = () => false, startupWarning,
@@ -114,7 +134,9 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
       const interrupted = signal.aborted
       await release(record)
       if (record.stopped || closed || interrupted || ownerSignal?.aborted) return
-      const detail = error instanceof ConfigError
+      const detail = error?.code === 'ERR_PROJECT_MCP_STARTUP'
+        ? `${error.message} Check the Host MCP diagnostics and project configuration, then create a new session or restart the Host and resume this one.`
+        : error instanceof ConfigError
         ? `${error.message}${error.path ? ` File: ${error.path}.` : ''} Fix the configuration, then create a new session or restart the Host and resume this one.`
         : 'A project MCP server failed to initialize. Check the Host MCP diagnostics and project configuration, then create a new session or restart the Host and resume this one.'
       await notify(agent, detail)

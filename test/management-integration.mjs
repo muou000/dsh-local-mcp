@@ -8,9 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const require = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
 const { Context } = require('@deepseek-ai/cordis')
 const { createScope } = require('@deepseek-ai/dsh-scope')
-const { HostConnectionService } = require('@deepseek-ai/dsh-client-connection')
 const { installConnection } = require('@deepseek-ai/dsh-client-connection/client')
-const { Session, SessionId } = require('@deepseek-ai/dsh-session')
 const { disposeFiber } = await import('../controller.js')
 const repo = dirname(dirname(fileURLToPath(import.meta.url)))
 const temporary = await realpath(await mkdtemp(join(tmpdir(), 'dsh-mcp-ui-integration-')))
@@ -18,6 +16,12 @@ const workspaceRoot = join(temporary, 'workspace')
 await mkdir(workspaceRoot); await mkdir(join(workspaceRoot, '.git'))
 const workspace = { id: 'ui-workspace', title: 'UI integration workspace', path: workspaceRoot, sessionIds: [] }
 const host = new Context(), client = new Context(), scopes = []
+host.provide('agents', { currentInitiator: () => undefined, list: () => [], turnBoundaryOf: session => ({ lastTurn: session.lastTurn }) })
+host.provide('sessionProjections', {
+  async register() {
+    return { stateOf: () => ({ sections: [], complete: false, needsRebuild: false }), async dispose() {} }
+  },
+})
 const deadline = setTimeout(() => { console.error('Management integration deadline exceeded'); process.exit(1) }, 45000)
 let policyMode = 'danger-full-access'
 let pluginEntry, managerEntry
@@ -25,13 +29,12 @@ const entries = [], bases = new Map()
 try {
   await host.plugin(require('@deepseek-ai/dsh-system-prompt').default, { includeHarnessIdentity: false })
   await host.plugin(require('@deepseek-ai/dsh-tools').default)
-  await host.plugin(require('@deepseek-ai/dsh-tool-executor-native'))
+  await host.plugin(require('@deepseek-ai/dsh-tool-registry-native'))
   await host.plugin(require('@deepseek-ai/dsh-mcp-resources').default)
   await host.plugin(require('@deepseek-ai/dsh-fs-local').default)
-  host.provide('agents', { currentInitiator: () => undefined, list: () => [], turnBoundaryOf: session => ({ lastTurn: session.lastTurn }) })
   host.provide('workspaceRegistry', { get: id => id === workspace.id ? workspace : undefined, list: () => [workspace] })
   host.provide('sandboxPolicy', { resolve: () => ({ mode: policyMode, workspaceRoot }) })
-  await host.plugin({ async apply(ctx) { new HostConnectionService(ctx, [], {}) } })
+  await host.plugin(require('@deepseek-ai/dsh-client-connection'))
   await host.plugin(require('@deepseek-ai/cordis-plugin-loader').default, { baseUrl: pathToFileURL(join(process.env.DSH_INSTALL_DIR, 'package.json')).href })
   host.provide('profileContext', { home: temporary, name: 'isolated-management-test' })
   // Isolated persistence boundary: real Loader and Settings, no edits to the running profile.
@@ -93,8 +96,7 @@ try {
   assert.deepEqual(blank.notices, [])
   assert.equal(view.connections.find(row => row.sessionId === blank.session.id).toolCount, 1)
   assert.equal(host.tools.get('mcp__project__identity', active), undefined, 'never change a conversation already in progress')
-  const notificationLog = Session.create(SessionId(crypto.randomUUID()))
-  const agent = { session: { id: crypto.randomUUID(), header: { cwd: workspaceRoot } }, inject(message) { notificationLog.append('user/message', message, { surfaceOp: 'append' }) } }
+  const agent = { session: { id: crypto.randomUUID(), header: { cwd: workspaceRoot } }, inject(message) { assert.equal(message.role, 'user') } }
   const scope = createScope(host, agent); agent.ctx = scope.ctx; scopes.push(scope)
   await host.serial('agent/created', { agent, source: 'startup' })
   assert.ok(host.tools.get('mcp__project__identity', agent))

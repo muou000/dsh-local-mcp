@@ -238,6 +238,7 @@ export function redactView(view) {
         if (url.username) url.username = '[redacted]'
         if (url.password) url.password = '[redacted]'
         for (const key of url.searchParams.keys()) url.searchParams.set(key, '[redacted]')
+        if (url.hash) url.hash = '[redacted]'
         row.config.url = url.toString()
       } catch { row.config.url = '[redacted]' }
     }

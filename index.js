@@ -1,4 +1,4 @@
-import { createController, waitForStartup } from './controller.js'
+import { createController, startupFailureDetail, waitForStartup } from './controller.js'
 import { installedRequire } from './runtime.js'
 import { installManagement, isLocalWorkspace } from './management-host.js'
 import { setProjectConnectionStatus } from './connection-status.js'
@@ -57,8 +57,9 @@ const connections = {
     // Parallel startup has one shared failure boundary: Cordis unwinds all children.
     const deadline = Date.now() + options.startupTimeoutMs
     signal.throwIfAborted()
-    const host = new McpClientHost(ctx)
     const scope = scopeOf(ctx)
+    // Each Agent owns a host, so isolate this service from sibling Agent hosts.
+    const host = new McpClientHost(ctx.isolate('mcpClientHost'))
     const instances = []
     const removeStatuses = []
     const startup = Promise.all(servers.map(async server => {
@@ -74,7 +75,13 @@ const connections = {
       instances.push(instance)
       const status = await instance.ready
       removeStatuses.push(setProjectConnectionStatus(scope, server.serverName, status))
-      await waitForStartup(status, deadline, signal)
+      try { await waitForStartup(status, deadline, signal) }
+      catch (error) {
+        if (signal.aborted) throw error
+        const failure = new Error(startupFailureDetail(server.serverName, status))
+        failure.code = 'ERR_PROJECT_MCP_STARTUP'
+        throw failure
+      }
     }))
     // Cordis waits for this apply() before unloading its still-starting children.
     const cancelled = Promise.withResolvers()
