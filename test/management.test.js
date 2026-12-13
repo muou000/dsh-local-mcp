@@ -11,11 +11,10 @@ async function fixture(t, overrides = {}) {
   const root = join(temporary, 'project'); await mkdir(root); await mkdir(join(root, '.git'))
   const workspace = { id: 'project-id', title: '测试项目', path: root }
   const roots = new Set(), revocations = [], writes = [], queues = new Map()
-  let global = { revision: 1, path: 'profile-config', servers: {}, base: {}, statuses: [] }
   const deps = {
     workspaces: { get: id => id === workspace.id ? workspace : undefined },
     isLocalWorkspace: async () => true,
-    isTrusted: async root => roots.has(root), globalNames: () => global.statuses.map(row => row.name),
+    isTrusted: async root => roots.has(root), globalNames: () => [],
     connections: () => [], revoke: async root => revocations.push(root),
     saveTrust: async (root, enabled) => enabled ? roots.add(root) : roots.delete(root),
     writeFileAtomic: async (path, text) => { writes.push(path); await writeFile(path, text) },
@@ -24,24 +23,10 @@ async function fixture(t, overrides = {}) {
       const pending = previous.catch(() => {}).then(operation)
       queues.set(path, pending); return pending
     },
-    global: {
-      read: () => structuredClone(global),
-      async mutate(ops, expected) {
-        assert.equal(expected, global.revision)
-        for (const op of ops) {
-          const [, name, field] = op.path
-          if (op.op === 'unset') delete global.servers[name]
-          else if (field) global.servers[name][field] = op.value
-          else global.servers[name] = structuredClone(op.value)
-        }
-        global.revision++
-        global.statuses = Object.entries(global.servers).map(([name, config]) => ({ name, status: { state: config.enabled === false ? 'disabled' : 'connected' } }))
-      },
-    },
     ...overrides,
   }
   const service = new McpManagement(deps)
-  return { temporary, root, workspace, service, roots, revocations, writes, setGlobal: value => { global = value }, getGlobal: () => global }
+  return { temporary, root, workspace, service, roots, revocations, writes }
 }
 const server = { transport: 'stdio', command: 'node', args: ['server.mjs'], env: { TOKEN: '${credential:API_TOKEN}' } }
 
@@ -60,6 +45,21 @@ test('workspace CRUD roundtrip preserves templates and other entries', async t =
   assert.equal(view.servers.length, 1)
   assert.deepEqual(JSON.parse(await readFile(join(root, '.dsh', 'mcp.json'), 'utf8')).mcpServers.renamed.env, server.env)
   assert.ok(writes.every(path => path === join(root, '.dsh', 'mcp.json')))
+})
+
+test('workspace changes respect names reserved by the Host without managing those servers', async t => {
+  const names = []
+  const { service, writes } = await fixture(t, { globalNames: () => [...names] })
+  const target = { workspaceId: 'project-id', name: 'one' }
+  const view = await service.upsertServer({ ...target, config: { ...server, enabled: false }, revision: 'missing' })
+  names.push('one', 'two')
+  const conflict = { code: 'project-mcp/name-conflict' }
+  await assert.rejects(service.upsertServer({ ...target, name: 'two', config: server, revision: view.revision }), conflict)
+  await assert.rejects(service.setEnabled({ ...target, enabled: true, revision: view.revision }), conflict)
+  assert.equal(writes.length, 1)
+  const updated = await service.removeServer({ ...target, revision: view.revision })
+  assert.deepEqual(updated.servers, [])
+  assert.deepEqual(updated.globalNames, names)
 })
 
 test('stale and concurrent saves never overwrite the newer configuration', async t => {
@@ -118,32 +118,6 @@ test('parent configuration is shown read-only while local edits create a separat
   assert.equal(await readFile(parentPath, 'utf8'), parent)
 })
 
-test('global paths preserve native timeouts and use revisioned Settings-style mutations', async t => {
-  const { service, setGlobal, getGlobal } = await fixture(t)
-  setGlobal({ revision: 5, path: 'profile', base: {}, servers: { one: { ...server, startupTimeoutMs: 7654, reconnect: { enabled: false } } }, statuses: [{ name: 'one', status: { state: 'connected' } }] })
-  let view = service.getGlobal()
-  view = await service.upsertServer({ scope: 'global', originalName: 'one', name: 'renamed', config: { transport: 'streamable-http', url: 'https://example.invalid/mcp' }, revision: view.revision })
-  assert.equal(getGlobal().servers.one, undefined)
-  assert.equal(getGlobal().servers.renamed.startupTimeoutMs, 7654)
-  assert.deepEqual(getGlobal().servers.renamed.reconnect, { enabled: false })
-  view = await service.setEnabled({ scope: 'global', name: 'renamed', enabled: false, revision: view.revision })
-  assert.equal(view.servers[0].config.enabled, false)
-  await assert.rejects(service.removeServer({ scope: 'global', name: 'renamed', revision: 5 }), { code: 'project-mcp/conflict' })
-  view = await service.removeServer({ scope: 'global', name: 'renamed', revision: view.revision })
-  assert.equal(view.servers.length, 0)
-})
-
-test('global names remain occupied while the native status list is catching up', async t => {
-  const { service, setGlobal, getGlobal } = await fixture(t)
-  const servers = { first: server, reserved: { ...server, enabled: false } }
-  setGlobal({ revision: 3, servers, base: {}, statuses: [] })
-  for (const originalName of [undefined, 'first']) {
-    await assert.rejects(service.upsertServer({ scope: 'global', originalName, name: 'reserved', config: server, revision: 3 }), { code: 'project-mcp/name-conflict' })
-  }
-  assert.equal(getGlobal().revision, 3)
-  assert.equal(getGlobal().servers.reserved.enabled, false)
-})
-
 test('view metadata does not count against the document limit after a successful save', async t => {
   const { service, root } = await fixture(t, { connections: () => [{ sessionId: 'x'.repeat(512) }] })
   const config = { ...server, env: { LARGE: '' } }
@@ -153,19 +127,6 @@ test('view metadata does not count against the document limit after a successful
   assert.equal(redactView(view).servers[0].config.env.LARGE, '[redacted]')
   await assert.rejects(service.upsertServer({ workspaceId: 'project-id', name: 'two', config: server, revision: view.revision }), { code: 'project-mcp/too-large' })
   assert.equal((await readFile(join(root, '.dsh', 'mcp.json'))).length, 1024 * 1024)
-})
-
-test('inherited and plugin-registered global entries keep their ownership rules', async t => {
-  const { service, setGlobal } = await fixture(t)
-  setGlobal({ revision: 1, path: 'profile', base: { inherited: server }, servers: { inherited: server }, statuses: [{ name: 'inherited', status: { state: 'connected' } }, { name: 'plugin', status: { state: 'connected' } }] })
-  const view = service.getGlobal()
-  assert.equal(view.servers[0].deletable, false)
-  assert.equal(view.registered[0].name, 'plugin')
-  await assert.rejects(service.removeServer({ scope: 'global', name: 'inherited', revision: 1 }), { code: 'project-mcp/inherited' })
-  await assert.rejects(service.upsertServer({ scope: 'global', originalName: 'inherited', name: 'renamed', config: server, revision: 1 }), { code: 'project-mcp/inherited' })
-  await assert.rejects(service.upsertServer({ scope: 'global', name: 'plugin', config: server, revision: 1 }), { code: 'project-mcp/name-conflict' })
-  await assert.rejects(service.setEnabled({ scope: 'global', name: 'plugin', enabled: false, revision: 1 }), { code: 'project-mcp/not-found' })
-  await assert.rejects(service.upsertServer({ workspaceId: 'project-id', name: 'plugin', config: server, revision: 'missing' }), { code: 'project-mcp/name-conflict' })
 })
 
 test('management failures and agent projections do not echo literal secrets', async t => {
@@ -179,9 +140,9 @@ test('management failures and agent projections do not echo literal secrets', as
   assert.doesNotMatch(JSON.stringify(http), /literal-secret|fragment-secret|password/)
 })
 
-test('requests reject extra fields, unsupported scopes and invalid status types', async t => {
+test('requests reject extra fields and invalid status types', async t => {
   const { service } = await fixture(t)
   await assert.rejects(service.upsertServer({ workspaceId: 'project-id', name: 'one', config: server, revision: 'missing', trusted: true }), { code: 'project-mcp/bad-request' })
-  await assert.rejects(service.removeServer({ scope: 'other', workspaceId: 'project-id', name: 'one', revision: 'missing' }), { code: 'project-mcp/bad-request' })
+  await assert.rejects(service.removeServer({ scope: 'global', workspaceId: 'project-id', name: 'one', revision: 'missing' }), { code: 'project-mcp/bad-request' })
   await assert.rejects(service.setEnabled({ workspaceId: 'project-id', name: 'one', enabled: 'yes', revision: 'missing' }), { code: 'project-mcp/bad-request' })
 })

@@ -24,8 +24,6 @@ host.provide('sessionProjections', {
 })
 const deadline = setTimeout(() => { console.error('Management integration deadline exceeded'); process.exit(1) }, 45000)
 let policyMode = 'danger-full-access'
-let pluginEntry, managerEntry
-const entries = [], bases = new Map()
 try {
   await host.plugin(require('@deepseek-ai/dsh-system-prompt').default, { includeHarnessIdentity: false })
   await host.plugin(require('@deepseek-ai/dsh-tools').default)
@@ -36,28 +34,19 @@ try {
   host.provide('sandboxPolicy', { resolve: () => ({ mode: policyMode, workspaceRoot }) })
   await host.plugin(require('@deepseek-ai/dsh-client-connection'))
   await host.plugin(require('@deepseek-ai/cordis-plugin-loader').default, { baseUrl: pathToFileURL(join(process.env.DSH_INSTALL_DIR, 'package.json')).href })
-  host.provide('profileContext', { home: temporary, name: 'isolated-management-test' })
-  // Isolated persistence boundary: real Loader and Settings, no edits to the running profile.
+  // Only this plugin can persist trust, and only in the test directory.
   host.provide('configEditor', {
-    documentPath: join(temporary, 'profile-state.json'),
-    entries: () => entries,
-    configuration: () => entries.map(entry => ({ entry, inherited: structuredClone(bases.get(entry.options.id) ?? {}), override: structuredClone(entry.options.config ?? {}) })),
     async edit(entry, change) {
-      const next = change(structuredClone(entry.options.config ?? {}), structuredClone(bases.get(entry.options.id) ?? {}))
+      assert.equal(entry.options.id, 'test-project-mcp')
+      const next = change(structuredClone(entry.options.config ?? {}))
       assert.equal(typeof next?.then, 'undefined', 'ConfigEditor change must be synchronous')
       entry.fiber.resolveConfig(next)
       await writeFile(join(temporary, 'profile-state.json'), JSON.stringify({ id: entry.options.id, config: next }))
       await entry.update({ config: next })
     },
   })
-  await host.plugin(require('@deepseek-ai/dsh-settings').default)
-  const managerId = await host.loader.create({ id: 'test-mcp-manager', name: pathToFileURL(require.resolve('@deepseek-ai/dsh-mcp-manager')).href, config: { servers: {} } })
-  managerEntry = host.loader.resolve(managerId)
-  // The adapter identifies the shipped owning package name, as a real profile does.
-  managerEntry.options.name = '@deepseek-ai/dsh-mcp-manager'
-  entries.push(managerEntry); bases.set(managerEntry.options.id, { servers: {} })
   const pluginId = await host.loader.create({ id: 'test-project-mcp', name: pathToFileURL(join(repo, 'index.js')).href, config: { trustedRoots: [] } })
-  pluginEntry = host.loader.resolve(pluginId); entries.push(pluginEntry); bases.set(pluginEntry.options.id, { trustedRoots: [] })
+  const pluginEntry = host.loader.resolve(pluginId)
   await host.loader.await()
   assert.equal(pluginEntry.fiber.state, 2)
   const tool = host.tools.get('project_mcp_manage')
@@ -71,6 +60,10 @@ try {
   }
   const initial = await call('getWorkspace', { workspaceId: workspace.id })
   assert.equal(initial.exists, false); assert.equal(initial.trusted, false)
+  const removed = await dispatch.fetch(new Request('http://dsh.internal/api/dsh-local-mcp/manage/getGlobal', { method: 'POST' }), host.connection.browserPeer)
+  assert.equal(removed.status, 404, 'the old global route must not exist while the plugin is active')
+  assert.equal(Object.hasOwn(tool.parameters.properties, 'scope'), false)
+  assert.deepEqual(tool.parameters.required, ['action', 'workspaceId'])
   async function openEmptyAgent() {
     const agent = {
       session: { id: crypto.randomUUID(), header: { cwd: workspaceRoot }, lastTurn: 0 },
@@ -84,6 +77,10 @@ try {
   const blank = await openEmptyAgent(), active = await openEmptyAgent()
   active.session.lastTurn = 1
   const server = { transport: 'stdio', command: process.execPath, args: [join(repo, 'test/fixtures/mcp-server.mjs')], env: { ELECTRON_RUN_AS_NODE: '1', MCP_FIXTURE_MARKER: 'ui-api' } }
+  const legacy = { scope: 'global', workspaceId: workspace.id, name: 'legacy', config: server, revision: initial.revision }
+  await assert.rejects(call('upsertServer', legacy), { code: 'project-mcp/bad-request' })
+  await assert.rejects(tool.execute({ action: 'upsert', ...legacy }, { agent: blank, signal: AbortSignal.timeout(10000) }), /不支持/)
+  assert.equal((await call('getWorkspace', { workspaceId: workspace.id })).exists, false)
   let view = await call('upsertServer', { workspaceId: workspace.id, name: 'project', config: server, revision: initial.revision })
   assert.equal(view.servers[0].name, 'project')
   assert.equal(host.tools.get('mcp__project__identity', blank), undefined, 'saving does not grant trust')
@@ -102,16 +99,15 @@ try {
   assert.ok(host.tools.get('mcp__project__identity', agent))
   view = await call('getWorkspace', { workspaceId: workspace.id })
   assert.ok(view.connections.some(row => row.serverName === 'project' && row.state === 'connected'))
-  const projected = await tool.execute({ action: 'read', scope: 'workspace', workspaceId: workspace.id }, { agent, signal: AbortSignal.timeout(10000) })
+  const projected = await tool.execute({ action: 'read', workspaceId: workspace.id }, { agent, signal: AbortSignal.timeout(10000) })
   assert.equal(projected.servers[0].config.env.MCP_FIXTURE_MARKER, '[redacted]')
   policyMode = 'read-only'
-  await assert.rejects(tool.execute({ action: 'remove', scope: 'workspace', workspaceId: workspace.id, name: 'project', revision: view.revision }, { agent, signal: AbortSignal.timeout(10000) }), /只读/)
+  await assert.rejects(tool.execute({ action: 'remove', workspaceId: workspace.id, name: 'project', revision: view.revision }, { agent, signal: AbortSignal.timeout(10000) }), /只读/)
   policyMode = 'workspace-write'
-  await assert.rejects(tool.execute({ action: 'upsert', scope: 'global', name: 'forbidden', config: server, revision: 0 }, { agent, signal: AbortSignal.timeout(10000) }), /完整访问/)
   // The tool and GUI route both mutate the same file/revisioned service.
-  view = await tool.execute({ action: 'set_enabled', scope: 'workspace', workspaceId: workspace.id, name: 'project', enabled: false, revision: view.revision }, { agent, signal: AbortSignal.timeout(10000) })
+  view = await tool.execute({ action: 'set_enabled', workspaceId: workspace.id, name: 'project', enabled: false, revision: view.revision }, { agent, signal: AbortSignal.timeout(10000) })
   assert.equal((await call('getWorkspace', { workspaceId: workspace.id })).servers[0].config.enabled, false)
-  await assert.rejects(tool.execute({ action: 'setTrusted', scope: 'workspace', workspaceId: workspace.id }, { agent, signal: AbortSignal.timeout(10000) }), /不支持/)
+  await assert.rejects(tool.execute({ action: 'setTrusted', workspaceId: workspace.id }, { agent, signal: AbortSignal.timeout(10000) }), /不支持/)
   view = await call('setTrusted', { workspaceId: workspace.id, trusted: false })
   assert.equal(view.trusted, false); assert.equal(view.connections.length, 0)
   assert.equal(host.tools.get('mcp__project__identity', agent), undefined)
@@ -123,34 +119,15 @@ try {
   assert.equal(host.tools.get('mcp__project__identity', active), undefined)
   await call('setTrusted', { workspaceId: workspace.id, trusted: false })
 
-  let global = await call('getGlobal', {})
-  global = await call('upsertServer', { scope: 'global', name: 'ui-global', config: { ...server, cwd: workspaceRoot, enabled: false }, revision: global.revision })
-  assert.equal(global.servers[0].config.enabled, false)
-  assert.equal(host.mcpManager.config.servers.get()['ui-global'].command, process.execPath)
-  const stale = global.revision
-  global = await call('setEnabled', { scope: 'global', name: 'ui-global', enabled: true, revision: global.revision })
-  const statusController = new AbortController()
-  const statusTimer = setTimeout(() => statusController.abort(), 10000)
-  try {
-    for await (const list of host.mcpManager.watch(statusController.signal)) if (list.some(row => row.name === 'ui-global' && row.status.state === 'connected')) break
-  } finally { clearTimeout(statusTimer); statusController.abort() }
-  assert.equal(host.mcpManager.list().find(row => row.name === 'ui-global').status.state, 'connected')
-  await assert.rejects(call('removeServer', { scope: 'global', name: 'ui-global', revision: stale }), { code: 'project-mcp/conflict' })
-  global = await call('getGlobal', {})
-  global = await call('upsertServer', { scope: 'global', originalName: 'ui-global', name: 'ui-global', config: { transport: 'streamable-http', url: 'http://127.0.0.1:1/mcp', enabled: false }, revision: global.revision })
-  assert.equal(host.mcpManager.config.servers.get()['ui-global'].command, '')
-  global = await call('removeServer', { scope: 'global', name: 'ui-global', revision: global.revision })
-  assert.equal(global.servers.length, 0)
-
   const foreign = host.connection.createPeer({ principal: { kind: 'integration-guest' } })
   const denied = await dispatch.fetch(new Request('http://dsh.internal/api/dsh-local-mcp/manage/getWorkspace', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'deny', method: 'dsh-local-mcp/manage/getWorkspace', payload: { workspaceId: workspace.id } }) }), foreign)
   assert.equal(denied.status, 403)
   await foreign.dispose()
   await disposeFiber(pluginEntry.fiber)
   assert.equal(host.tools.get('project_mcp_manage'), undefined)
-  const gone = await dispatch.fetch(new Request('http://dsh.internal/api/dsh-local-mcp/manage/getGlobal', { method: 'POST' }), host.connection.browserPeer)
+  const gone = await dispatch.fetch(new Request('http://dsh.internal/api/dsh-local-mcp/manage/getWorkspace', { method: 'POST' }), host.connection.browserPeer)
   assert.equal(gone.status, 404)
-  console.log('PASS: real Connection client/owner RPC, native Tools output, native Settings+Loader global CRUD/status, atomic workspace persistence, revision conflicts, blank-session setup, revocation and re-grant, tool/UI parity, read-only denial and endpoint teardown. Profile persistence stayed in an isolated test directory.')
+  console.log('PASS: real Connection client/owner RPC, native Tools output, workspace CRUD/status, atomic persistence, revision conflicts, blank-session setup, revocation and re-grant, tool/UI parity, read-only denial and endpoint teardown. Profile persistence stayed in an isolated test directory.')
 } finally {
   await Promise.all(scopes.map(scope => scope.dispose()))
   await disposeFiber(client.fiber)

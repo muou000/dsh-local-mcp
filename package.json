@@ -1,7 +1,7 @@
 {
   "name": "@muou000/dsh-local-mcp",
-  "version": "0.3.1",
-  "description": "Visual management of global and workspace MCP servers with isolated project connections.",
+  "version": "0.4.0",
+  "description": "Visual management of workspace MCP servers with isolated project connections.",
   "type": "module",
   "license": "MIT",
   "author": "muou000",
@@ -30,7 +30,7 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-ui-context-menu"]
+      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-context-menu"]
     }
   }
 }

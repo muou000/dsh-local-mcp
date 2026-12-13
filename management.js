@@ -3,7 +3,6 @@ import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { ConfigError, MAX_CONFIG_BYTES, SERVER_NAME, discoverConfig, parseConfigDocument, readConfigText, validateConfigDocument } from './config.js'
 
-const LIFECYCLE_KEYS = ['startupTimeoutMs', 'toolCallTimeoutMs', 'closeTimeoutMs', 'reconnect']
 const own = (value, key) => Object.hasOwn(value, key)
 const rows = document => Object.entries(document.mcpServers).map(([name, config]) => ({ name, config }))
 export class ManagementError extends Error {
@@ -28,14 +27,6 @@ async function info(path) {
   try { return await lstat(path) }
   catch (error) { if (error.code === 'ENOENT') return null; throw error }
 }
-function pickDefined(config, keys) {
-  return Object.fromEntries(keys.filter(key => config?.[key] !== undefined).map(key => [key, config[key]]))
-}
-function compactGlobal(config) {
-  const transport = config.transport === 'stdio' ? ['command', 'args', 'env', 'cwd'] : ['url', 'headers']
-  return pickDefined(config, ['transport', 'enabled', ...LIFECYCLE_KEYS, ...transport])
-}
-
 /** Shared application operations. RPC and agent tools use this exact object. */
 export class McpManagement {
   constructor(dependencies) { this.deps = dependencies }
@@ -82,22 +73,7 @@ export class McpManagement {
       workspaceId, workspaceName: location.workspace.title, root: location.root, path: location.path,
       exists: stored.exists, revision: stored.revision, trusted: await this.deps.isTrusted(location.root), writable: true,
       servers: rows(stored.document), inherited, globalNames: this.deps.globalNames(),
-      connections: this.deps.connections(location.root), registered: [],
-    }
-  }
-
-  getGlobal() {
-    const global = this.deps.global.read()
-    const status = new Map(global.statuses.map(row => [row.name, row.status]))
-    return {
-      workspaceId: null, workspaceName: '全局 MCP', root: '', path: global.path,
-      exists: true, trusted: true, writable: true, revision: global.revision,
-      servers: Object.entries(global.servers).map(([name, config]) => ({
-        name, config: compactGlobal(config), status: status.get(name),
-        inherited: own(global.base, name), deletable: !own(global.base, name),
-      })),
-      inherited: null, globalNames: Object.keys(global.servers), connections: [],
-      registered: global.statuses.filter(row => !own(global.servers, row.name)).map(row => ({ name: row.name, status: row.status, readOnly: true })),
+      connections: this.deps.connections(location.root),
     }
   }
 
@@ -129,35 +105,12 @@ export class McpManagement {
     return this.getWorkspace(request.workspaceId, signal)
   }
 
-  scope(request) {
-    if (request.scope !== undefined && !['workspace', 'global'].includes(request.scope)) fail('bad-request', '不支持的配置范围。')
-    if (request.scope === 'global' && request.workspaceId !== undefined) fail('bad-request', '全局配置不能包含工作区标识。')
-    return request.scope === 'global'
-  }
-
   async upsertServer(request, signal) {
-    fields(request, ['scope', 'workspaceId', 'originalName', 'name', 'config', 'revision'])
+    fields(request, ['workspaceId', 'originalName', 'name', 'config', 'revision'])
     serverName(request.name)
     if (request.originalName !== undefined) serverName(request.originalName)
     if (!object(request.config)) fail('bad-request', '服务器配置必须是 JSON 对象。')
     const config = detached(request.config)
-    if (this.scope(request)) {
-      const global = this.deps.global.read()
-      const original = request.originalName
-      this.checkGlobalRevision(request.revision, global)
-      if (original && !own(global.servers, original)) fail('not-found', '服务已被移除，请刷新后重试。')
-      if (original && original !== request.name && own(global.base, original)) fail('inherited', '继承的全局服务不能改名。可禁用它，再新增服务。')
-      if (request.name !== original && (own(global.servers, request.name) || global.statuses.some(row => row.name === request.name))) {
-        fail('name-conflict', '服务名已被全局或插件注册的服务占用。')
-      }
-      // Preserve native lifecycle options the compact editor does not change.
-      const previous = original ? global.servers[original] : undefined
-      const next = { ...pickDefined(previous, LIFECYCLE_KEYS), ...config }
-      const ops = [{ op: 'set', path: ['servers', request.name], value: next }]
-      if (original && original !== request.name) ops.push({ op: 'unset', path: ['servers', original] })
-      await this.deps.global.mutate(ops, request.revision)
-      return this.getGlobal()
-    }
     if (this.deps.globalNames().includes(request.name)) fail('name-conflict', '此名称已用于全局 MCP，请为项目服务使用不同名称。')
     return this.mutateWorkspace(request, servers => {
       if (request.originalName && !own(servers, request.originalName)) fail('not-found', '服务已被移除，请刷新后重试。')
@@ -167,19 +120,8 @@ export class McpManagement {
     }, signal)
   }
 
-  checkGlobalRevision(expected, current) {
-    if (!Number.isSafeInteger(expected) || expected !== current.revision) fail('conflict', '全局配置已改变，请刷新后重新编辑。')
-  }
-
   async removeServer(request, signal) {
-    fields(request, ['scope', 'workspaceId', 'name', 'revision']); serverName(request.name)
-    if (this.scope(request)) {
-      const global = this.deps.global.read(); this.checkGlobalRevision(request.revision, global)
-      if (!own(global.servers, request.name)) fail('not-found', '无法删除插件注册或已不存在的服务。')
-      if (own(global.base, request.name)) fail('inherited', '此服务来自继承配置，请使用停用操作。')
-      await this.deps.global.mutate([{ op: 'unset', path: ['servers', request.name] }], request.revision)
-      return this.getGlobal()
-    }
+    fields(request, ['workspaceId', 'name', 'revision']); serverName(request.name)
     return this.mutateWorkspace(request, servers => {
       if (!own(servers, request.name)) fail('not-found', '服务已被移除，请刷新后重试。')
       delete servers[request.name]
@@ -187,14 +129,8 @@ export class McpManagement {
   }
 
   async setEnabled(request, signal) {
-    fields(request, ['scope', 'workspaceId', 'name', 'enabled', 'revision']); serverName(request.name)
+    fields(request, ['workspaceId', 'name', 'enabled', 'revision']); serverName(request.name)
     if (typeof request.enabled !== 'boolean') fail('bad-request', '启用状态必须为布尔值。')
-    if (this.scope(request)) {
-      const global = this.deps.global.read(); this.checkGlobalRevision(request.revision, global)
-      if (!own(global.servers, request.name)) fail('not-found', '插件注册的服务只能由其所属插件管理。')
-      await this.deps.global.mutate([{ op: 'set', path: ['servers', request.name, 'enabled'], value: request.enabled }], request.revision)
-      return this.getGlobal()
-    }
     return this.mutateWorkspace(request, servers => {
       if (!own(servers, request.name)) fail('not-found', '服务已被移除，请刷新后重试。')
       if (request.enabled && this.deps.globalNames().includes(request.name)) fail('name-conflict', '名称已被全局服务使用，请先改名。')
@@ -218,7 +154,6 @@ export class McpManagement {
 export function publicFailure(error) {
   if (error instanceof ManagementError) return { code: error.code, message: error.message, details: {} }
   if (error instanceof ConfigError) return { code: 'project-mcp/invalid-config', message: `${error.message}${error.path ? ` (${error.path})` : ''}`, details: {} }
-  if (error?.code === 'SETTINGS_CONFLICT') return { code: 'project-mcp/conflict', message: '全局配置已改变，请刷新后重试。', details: {} }
   if (['ENOENT', 'ENOTDIR'].includes(error?.code)) return { code: 'project-mcp/workspace-unavailable', message: '工作区目录或配置文件已不存在，请刷新后重试。', details: {} }
   if (['EACCES', 'EPERM'].includes(error?.code)) return { code: 'project-mcp/permission', message: '无法访问配置文件，请检查目录权限。', details: {} }
   return { code: 'project-mcp/operation-failed', message: 'MCP 配置操作失败，请检查配置字段和 Host 日志后重试。', details: {} }
@@ -227,7 +162,7 @@ export function publicFailure(error) {
 /** Agent read results do not echo literal environment or header credentials. */
 export function redactView(view) {
   const result = structuredClone(view)
-  for (const row of [...result.servers, ...(result.inherited?.servers ?? []), ...(result.registered ?? [])]) {
+  for (const row of [...result.servers, ...(result.inherited?.servers ?? [])]) {
     if (!row.config) continue
     for (const field of ['env', 'headers']) if (row.config[field]) {
       row.config[field] = Object.fromEntries(Object.keys(row.config[field]).map(key => [key, '[redacted]']))

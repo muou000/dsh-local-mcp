@@ -5,15 +5,11 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } = React;
     const NS = 'projectMcp';
-    const GLOBAL_PANEL = 'project-mcp-global';
     const WORKSPACE_PANEL = 'project-mcp-workspace';
     const dictionaries = {
       "en": {
-        "nav": "MCP",
         "workspaceMenu": "Manage MCP",
-        "globalTitle": "Global MCP",
         "workspaceTitle": "Workspace MCP",
-        "globalDescription": "Manage MCP servers shared by all workspaces.",
         "workspaceDescription": "Manage MCP servers for this workspace.",
         "back": "Back to conversation",
         "refresh": "Refresh",
@@ -44,14 +40,11 @@ window.__ModuleLoader__.load({
         "http": "Streamable HTTP",
         "configuration": "Configuration source",
         "workspaceFile": "Workspace file",
-        "globalSource": "Global configuration",
         "trusted": "Trusted",
         "untrusted": "Not trusted",
         "trust": "Trust this workspace",
         "revokeTrust": "Remove trust",
-        "confirmTrust": "Trust workspace",
-        "trustDescription": "Trust allows MCP commands declared in this workspace to run on the Host and permits its configured server connections. Only trust a workspace you control.",
-        "untrustedDescription": "Configuration can be edited now. Project servers will load only after you explicitly trust this workspace.",
+        "untrustedDescription": "Trust lets this workspace run MCP commands on the Host and connect to its configured servers.",
         "newSession": "Saving or granting trust loads servers in blank sessions without project connections. For other sessions, start a new one or restart the Host and resume.",
         "noConnections": "Trusted, but no active connections. Refresh to check again or start a new session.",
         "connectedTools": "Connected · {count} tools",
@@ -60,12 +53,8 @@ window.__ModuleLoader__.load({
         "readOnly": "This workspace cannot be edited from this Host.",
         "emptyTitle": "No workspace MCP servers yet",
         "emptyDescription": "Add a server to create this workspace’s MCP configuration.",
-        "globalEmptyTitle": "No global MCP servers yet",
-        "globalEmptyDescription": "Add a server to make it available across workspaces.",
         "inheritedTitle": "Inherited project configuration",
         "inheritedDescription": "This workspace currently inherits the configuration below. Creating a workspace file replaces this inherited set; it does not merge the two files.",
-        "registeredTitle": "Plugin-managed servers",
-        "registeredDescription": "These servers belong to other plugins and are read-only here.",
         "deleteTitle": "Delete {name}?",
         "deleteDescription": "This removes the server configuration. It does not delete the external server or its data.",
         "deleteConfirm": "Delete server",
@@ -76,7 +65,7 @@ window.__ModuleLoader__.load({
         "secretHint": "Existing values are editable. Keep tokens in the credentials store and save references here.",
         "invalidName": "Use 1–32 letters, digits, underscores or hyphens for the server name.",
         "duplicateName": "A server with this name already exists.",
-        "globalConflict": "This name is already used by a global or inherited MCP server. Choose another name.",
+        "globalConflict": "Another MCP server already uses this name. Choose a different name.",
         "requiredCommand": "Enter the command used to start this server.",
         "requiredUrl": "Enter an absolute HTTP or HTTPS server URL.",
         "invalidJson": "{field} must contain valid JSON.",
@@ -99,22 +88,16 @@ window.__ModuleLoader__.load({
         "stateIdle": "No active connection",
         "readonlyServer": "Read-only",
         "localServers": "Workspace servers",
-        "globalServers": "Global servers",
         "localNotCreated": "The workspace configuration file has not been created.",
         "configurationError": "Configuration could not be loaded.",
-        "inheritedOnly": "Inherited",
-        "inheritedGlobalHint": "Inherited global servers may be edited or disabled, but cannot be renamed or deleted.",
         "runningCount": "{connected} of {count} sessions connected",
         "draftConflict": "This server changed or was removed. Your draft is still here, but cannot overwrite the latest configuration.",
         "reloadServer": "Discard draft and load latest",
         "conflict": "The configuration changed. Refresh to check the latest version."
       },
       "zh": {
-        "nav": "MCP",
         "workspaceMenu": "MCP 管理",
-        "globalTitle": "全局 MCP",
         "workspaceTitle": "工作区 MCP",
-        "globalDescription": "管理所有工作区共享的 MCP 服务器。",
         "workspaceDescription": "管理仅用于此工作区的 MCP 服务器。",
         "back": "返回会话",
         "refresh": "刷新",
@@ -145,28 +128,21 @@ window.__ModuleLoader__.load({
         "http": "Streamable HTTP",
         "configuration": "配置来源",
         "workspaceFile": "工作区配置文件",
-        "globalSource": "全局配置",
         "trusted": "已信任",
         "untrusted": "尚未信任",
         "trust": "信任此工作区",
         "revokeTrust": "取消信任",
-        "confirmTrust": "确认信任工作区",
-        "trustDescription": "信任后，此工作区声明的 MCP 命令可在 Host 上运行，并允许连接配置中的服务器。请仅信任你了解和控制的工作区。",
-        "untrustedDescription": "现在可以编辑配置。只有确认信任后，才会加载工作区服务器。",
-        "newSession": "保存配置或确认信任后，尚无项目连接的空白会话会加载已信任的服务。其他会话请新建，或重启 Host 后恢复。",
+        "untrustedDescription": "信任后，此工作区可在本机运行配置中的 MCP 命令并连接指定的服务器。",
+        "newSession": "保存配置或信任后，尚无项目连接的空白会话会加载已信任的服务。其他会话请新建，或重启 Host 后恢复。",
         "noConnections": "已信任，当前没有活动连接。请刷新查看状态，或新建会话。",
         "connectedTools": "已连接 · {count} 个工具",
         "trustRemoved": "已取消信任，并关闭此配置根目录的现有项目连接。",
-        "localTrustHint": "请先为本工作区创建服务器配置，再确认信任。信任只适用于此工作区根目录，不会授权下方显示的父目录配置。",
+        "localTrustHint": "请先为本工作区创建服务器配置，再信任此工作区。信任只适用于此工作区根目录，不会授权下方显示的父目录配置。",
         "readOnly": "当前 Host 无法编辑此工作区配置。",
         "emptyTitle": "尚未配置工作区 MCP",
         "emptyDescription": "添加一个服务器，即可创建此工作区的 MCP 配置。",
-        "globalEmptyTitle": "尚未配置全局 MCP",
-        "globalEmptyDescription": "添加一个服务器，供各工作区共同使用。",
         "inheritedTitle": "继承的项目配置",
         "inheritedDescription": "此工作区当前继承下面的配置。创建本工作区配置后会替代这组继承配置，两个文件不会自动合并。",
-        "registeredTitle": "插件管理的服务器",
-        "registeredDescription": "这些服务器属于其他插件，在此处仅供查看。",
         "deleteTitle": "删除 {name}？",
         "deleteDescription": "此操作只删除服务器配置，不会删除外部服务器或它的数据。",
         "deleteConfirm": "确认删除服务器",
@@ -177,7 +153,7 @@ window.__ModuleLoader__.load({
         "secretHint": "已有配置值可编辑。请将令牌保存在凭据管理中，在这里保存引用。",
         "invalidName": "服务器名称应为 1–32 个字母、数字、下划线或短横线。",
         "duplicateName": "此名称的服务器已存在。",
-        "globalConflict": "全局或继承的 MCP 服务已使用此名称，请更换名称。",
+        "globalConflict": "此名称已被其他 MCP 服务使用，请更换名称。",
         "requiredCommand": "请填写用于启动此服务器的命令。",
         "requiredUrl": "请填写绝对 HTTP 或 HTTPS 服务器地址。",
         "invalidJson": "{field} 必须是有效 JSON。",
@@ -200,11 +176,8 @@ window.__ModuleLoader__.load({
         "stateIdle": "暂无活动连接",
         "readonlyServer": "只读",
         "localServers": "工作区服务器",
-        "globalServers": "全局服务器",
         "localNotCreated": "尚未创建工作区配置文件。",
         "configurationError": "无法读取配置。",
-        "inheritedOnly": "继承",
-        "inheritedGlobalHint": "继承的全局服务可以编辑或停用，但不能改名或删除。",
         "runningCount": "已连接 {connected}/{count} 个会话",
         "draftConflict": "此服务已被修改或删除。草稿已保留，不能直接覆盖最新配置。",
         "reloadServer": "放弃草稿并载入最新配置",
@@ -244,7 +217,7 @@ window.__ModuleLoader__.load({
 
     function serverDraft(row, revision) {
       const config = row?.config || {};
-      return { originalName: row?.name, nameLocked: row?.inherited === true, revision, name: row?.name || '', transport: config.transport || (config.url || config.headers ? 'streamable-http' : 'stdio'), enabled: config.enabled !== false,
+      return { originalName: row?.name, revision, name: row?.name || '', transport: config.transport || (config.url || config.headers ? 'streamable-http' : 'stdio'), enabled: config.enabled !== false,
         command: config.command || '', args: JSON.stringify(config.args || [], null, 2), env: JSON.stringify(config.env || {}, null, 2),
         cwd: config.cwd || '', url: config.url || '', headers: JSON.stringify(config.headers || {}, null, 2), original: config };
     }
@@ -252,7 +225,7 @@ window.__ModuleLoader__.load({
     function draftChanged(draft, snapshot) {
       if (!draft?.originalName || draft.revision === snapshot.revision) return false;
       const row = snapshot.servers.find(item => item.name === draft.originalName);
-      return !row || draft.nameLocked !== !!row.inherited || JSON.stringify(row.config) !== JSON.stringify(draft.original);
+      return !row || JSON.stringify(row.config) !== JSON.stringify(draft.original);
     }
 
     function parseJson(value, field, t) {
@@ -266,15 +239,15 @@ window.__ModuleLoader__.load({
       return map;
     }
 
-    function buildServer(draft, snapshot, global, t) {
+    function buildServer(draft, snapshot, t) {
       const name = draft.name.trim();
       if (!/^[A-Za-z0-9_-]{1,32}$/.test(name)) throw new Error(t('invalidName'));
-      if (snapshot.servers.some(row => row.name === name && row.name !== draft.originalName) || snapshot.registered?.some(row => row.name === name)) throw new Error(t('duplicateName'));
-      if (!global && snapshot.globalNames?.includes(name)) throw new Error(t('globalConflict'));
+      if (snapshot.servers.some(row => row.name === name && row.name !== draft.originalName)) throw new Error(t('duplicateName'));
+      if (snapshot.globalNames?.includes(name)) throw new Error(t('globalConflict'));
       const config = { ...draft.original, transport: draft.transport, enabled: draft.enabled };
       if (draft.transport === 'stdio') {
         delete config.url; delete config.headers;
-        if ((draft.enabled || global) && !draft.command.trim()) throw new Error(t('requiredCommand'));
+        if (draft.enabled && !draft.command.trim()) throw new Error(t('requiredCommand'));
         if (draft.command.trim()) config.command = draft.command.trim(); else delete config.command;
         const args = parseJson(draft.args, 'args', t);
         if (!Array.isArray(args) || args.some(value => typeof value !== 'string')) throw new Error(t('invalidArgs'));
@@ -288,13 +261,13 @@ window.__ModuleLoader__.load({
           try { url = new URL(draft.url.trim()); } catch { throw new Error(t('requiredUrl')); }
           if (!/^https?:\/\//i.test(draft.url.trim()) || !['http:', 'https:'].includes(url.protocol)) throw new Error(t('requiredUrl'));
           config.url = draft.url.trim();
-        } else if (draft.enabled || global) throw new Error(t('requiredUrl')); else delete config.url;
+        } else if (draft.enabled) throw new Error(t('requiredUrl')); else delete config.url;
         config.headers = parseMap(draft, 'headers', t);
       }
       return { name, config };
     }
 
-    function Editor({ draft, setDraft, global, busy, loading, error, stale, onReload, onSave, onCancel, t }) {
+    function Editor({ draft, setDraft, busy, loading, error, stale, onReload, onSave, onCancel, t }) {
       const id = useId();
       const firstInput = useRef(null);
       useEffect(() => { firstInput.current?.focus(); }, []);
@@ -302,20 +275,19 @@ window.__ModuleLoader__.load({
       const field = (key, { full = false, area = false, placeholder } = {}) => {
         const control = area ? 'textarea' : 'input';
         return h('label', { className: 'pmcp-field', 'data-full': full || undefined, htmlFor: `${id}-${key}` },
-          h('span', null, t(key)), h(control, { id: `${id}-${key}`, value: draft[key], onChange: change(key), disabled: busy || (key === 'name' && draft.nameLocked), rows: area ? 3 : undefined,
-            spellCheck: false, autoComplete: 'off', placeholder, ref: key === 'name' && !draft.nameLocked ? firstInput : undefined }));
+          h('span', null, t(key)), h(control, { id: `${id}-${key}`, value: draft[key], onChange: change(key), disabled: busy, rows: area ? 3 : undefined,
+            spellCheck: false, autoComplete: 'off', placeholder, ref: key === 'name' ? firstInput : undefined }));
       };
       return h('section', { className: 'pmcp-card', 'aria-label': t(draft.originalName ? 'editEditor' : 'newEditor', { name: draft.originalName }) },
         h('h2', null, t(draft.originalName ? 'editEditor' : 'newEditor', { name: draft.originalName })),
-        draft.nameLocked ? h('p', { className: 'pmcp-note' }, t('inheritedGlobalHint')) : null,
         h('form', { className: 'pmcp-form', onSubmit: event => { event.preventDefault(); onSave(); } },
           field('name', { placeholder: t('nameExample') }),
           h('label', { className: 'pmcp-field', htmlFor: `${id}-transport` }, h('span', null, t('transport')),
-            h('select', { id: `${id}-transport`, ref: draft.nameLocked ? firstInput : undefined, value: draft.transport, disabled: busy, onChange: change('transport') },
+            h('select', { id: `${id}-transport`, value: draft.transport, disabled: busy, onChange: change('transport') },
               h('option', { value: 'stdio' }, t('stdio')), h('option', { value: 'streamable-http' }, t('http')))),
           draft.transport === 'stdio'
             ? h(React.Fragment, null, field('command', { full: true, placeholder: t('commandExample') }), field('args', { full: true, area: true }),
-              h('p', { className: 'pmcp-form-note' }, t('argsHint')), field('cwd', { full: true, placeholder: global ? undefined : t('cwdPlaceholder') }), field('env', { full: true, area: true }))
+              h('p', { className: 'pmcp-form-note' }, t('argsHint')), field('cwd', { full: true, placeholder: t('cwdPlaceholder') }), field('env', { full: true, area: true }))
             : h(React.Fragment, null, field('url', { full: true, placeholder: 'https://mcp.example.com/mcp' }), field('headers', { full: true, area: true })),
           h('p', { className: 'pmcp-form-note' }, t('variablesHint')),
           h('p', { className: 'pmcp-form-note' }, t('secretHint')),
@@ -335,7 +307,7 @@ window.__ModuleLoader__.load({
         const connections = byServer.get(row.name) || [];
         const status = connections.length > 1
           ? t('runningCount', { connected: connections.filter(item => item.state === 'connected').length, count: connections.length })
-          : translatedState(row.status || connections[0], t);
+          : translatedState(connections[0], t);
         // Avoid displaying query-string credentials or process arguments in the list.
         let endpoint = config.transport === 'stdio' ? config.command : undefined;
         if (config.url) { try { const parsed = new URL(config.url); endpoint = `${parsed.protocol}//${parsed.host}${parsed.pathname}`; } catch { endpoint = undefined; } }
@@ -345,18 +317,17 @@ window.__ModuleLoader__.load({
             h('div', { className: 'pmcp-server-meta' },
               h('span', { className: 'pmcp-badge' }, config.transport || 'MCP'),
               readonly ? h('span', { className: 'pmcp-badge' }, t('readonlyServer')) : null,
-              row.inherited ? h('span', { className: 'pmcp-badge' }, t('inheritedOnly')) : null,
               h('span', { className: 'pmcp-caption' }, config.enabled === false ? t('disabled') : status)),
             endpoint ? h('div', { className: 'pmcp-endpoint', title: endpoint }, endpoint) : null),
           readonly ? null : h('div', { className: 'pmcp-actions' },
             h('label', { className: 'pmcp-switch' }, h('input', { type: 'checkbox', role: 'switch', 'aria-checked': config.enabled !== false, checked: config.enabled !== false, disabled: busy,
               'aria-label': `${t(config.enabled === false ? 'enable' : 'disable')} ${row.name}`, onChange: event => onToggle(row, event.target.checked) })),
             h('button', { type: 'button', className: 'pmcp-btn', disabled: busy, onClick: () => onEdit(row) }, t('edit')),
-            h('button', { type: 'button', className: 'pmcp-btn', 'data-danger': true, disabled: busy || row.deletable === false, title: row.deletable === false ? t('inheritedGlobalHint') : undefined, onClick: () => onDelete(row) }, t('remove'))));
+            h('button', { type: 'button', className: 'pmcp-btn', 'data-danger': true, disabled: busy, onClick: () => onDelete(row) }, t('remove'))));
       }));
     }
 
-    function Manager({ global = false, workspaceId, drafts, api, back, t }) {
+    function Manager({ workspaceId, drafts, api, back, t }) {
       const [snapshot, setSnapshot] = useState(null);
       const [loading, setLoading] = useState(true);
       const [busy, setBusy] = useState(false);
@@ -378,28 +349,27 @@ window.__ModuleLoader__.load({
       const pending = useRef(null);
       const busyRef = useRef(false);
       const sequence = useRef(0);
-      const context = global ? { scope: 'global' } : { workspaceId };
       const load = useCallback(async () => {
         pending.current?.abort(); const controller = new AbortController(); pending.current = controller;
         const request = ++sequence.current; setLoading(true); setError(''); setNotice(''); setConfirmation(null);
         try {
-          const value = await api(global ? 'getGlobal' : 'getWorkspace', global ? {} : { workspaceId }, controller.signal);
+          const value = await api('getWorkspace', { workspaceId }, controller.signal);
           if (active.current && request === sequence.current && !controller.signal.aborted) setSnapshot(value);
         } catch (reason) { if (active.current && !controller.signal.aborted) setError(reason?.message || t('configurationError')); }
         finally { if (active.current && request === sequence.current) setLoading(false); }
-      }, [api, global, workspaceId, t]);
+      }, [api, workspaceId, t]);
       useEffect(() => {
         active.current = true;
-        if (global || workspaceId) void load(); else setLoading(false);
+        if (workspaceId) void load(); else setLoading(false);
         return () => { active.current = false; pending.current?.abort(); sequence.current++; };
-      }, [load, global, workspaceId]);
+      }, [load, workspaceId]);
       const mutate = async (method, payload, success) => {
         if (busyRef.current || loading) return;
         pending.current?.abort(); sequence.current++; setLoading(false);
         busyRef.current = true; setBusy(true); setError(''); setNotice('');
         const controller = new AbortController(); pending.current = controller;
         try {
-          const value = await api(method, { ...context, ...payload }, controller.signal);
+          const value = await api(method, { workspaceId, ...payload }, controller.signal);
           if (!active.current || controller.signal.aborted) return;
           setSnapshot(value); setDraft(null); setConfirmation(null); setNotice(t(success));
         } catch (reason) {
@@ -408,22 +378,25 @@ window.__ModuleLoader__.load({
         finally { busyRef.current = false; if (active.current) setBusy(false); }
       };
       const edit = row => { setConfirmation(null); setError(''); setNotice(''); setDraft(serverDraft(row, snapshot.revision)); };
+      const toggleTrust = () => mutate('setTrusted', { trusted: !snapshot.trusted }, snapshot.trusted ? 'trustRemoved' : 'trustSaved');
+      const requestDelete = row => { setConfirmation({ name: row.name, revision: snapshot.revision }); setError(''); setNotice(''); };
+      const confirmDelete = () => mutate('removeServer', confirmation, 'removed');
       const stale = !!snapshot && draftChanged(draft, snapshot);
       const latest = stale && snapshot.servers.find(row => row.name === draft.originalName);
       const save = () => {
         if (stale || loading) return;
         try {
-          const server = buildServer(draft, snapshot, global, t);
+          const server = buildServer(draft, snapshot, t);
           void mutate('upsertServer', { ...server, revision: snapshot.revision, ...(draft.originalName ? { originalName: draft.originalName } : {}) }, 'saved');
         } catch (reason) { setError(reason.message); }
       };
       const writable = snapshot?.writable !== false;
       const locked = loading || busy || !!draft || !!confirmation;
-      return h('section', { className: 'pmcp-page', 'aria-label': t(global ? 'globalTitle' : 'workspaceTitle') }, h('style', null, CSS), h('div', { className: 'pmcp-body' },
+      return h('section', { className: 'pmcp-page', 'aria-label': t('workspaceTitle') }, h('style', null, CSS), h('div', { className: 'pmcp-body' },
         h('header', { className: 'pmcp-head' },
           h('div', null, h('button', { type: 'button', className: 'pmcp-back', onClick: back }, `← ${t('back')}`),
-            h('h1', { className: 'pmcp-title' }, h(McpIcon, { size: 24 }), t(global ? 'globalTitle' : 'workspaceTitle')),
-            h('p', { className: 'pmcp-desc' }, global ? t('globalDescription') : snapshot?.workspaceName || t('workspaceDescription'))),
+            h('h1', { className: 'pmcp-title' }, h(McpIcon, { size: 24 }), t('workspaceTitle')),
+            h('p', { className: 'pmcp-desc' }, snapshot?.workspaceName || t('workspaceDescription'))),
           h('div', { className: 'pmcp-toolbar' },
             h('button', { type: 'button', className: 'pmcp-btn', disabled: loading || busy, onClick: () => { void load(); } }, t('refresh')),
             h('button', { type: 'button', className: 'pmcp-btn', 'data-primary': true, disabled: !snapshot || !writable || locked, onClick: () => edit(null) }, `+ ${t('add')}`))),
@@ -431,48 +404,40 @@ window.__ModuleLoader__.load({
           !snapshot ? h('div', { className: 'pmcp-actions' }, h('button', { type: 'button', className: 'pmcp-btn', disabled: loading, onClick: () => { void load(); } }, t('retry'))) : null) : null,
         notice ? h('div', { className: 'pmcp-notice', role: 'status', 'data-success': true }, notice) : null,
         loading || busy ? h('p', { role: 'status', className: 'pmcp-muted' }, t(loading ? 'loading' : 'saving')) : null,
-        !global && !workspaceId ? h('p', { className: 'pmcp-muted' }, t('noWorkspace')) : null,
+        !workspaceId ? h('p', { className: 'pmcp-muted' }, t('noWorkspace')) : null,
         snapshot ? h(React.Fragment, null,
           h('section', { className: 'pmcp-card' },
             h('div', { className: 'pmcp-summary' }, h('div', null,
               h('div', { className: 'pmcp-caption' }, t('configuration')),
-              h('strong', null, t(global ? 'globalSource' : 'workspaceFile')),
+              h('strong', null, t('workspaceFile')),
               snapshot.path ? h('code', { className: 'pmcp-path' }, snapshot.path) : null,
-              !global && !snapshot.exists ? h('p', { className: 'pmcp-caption' }, t('localNotCreated')) : null),
-              !global && (snapshot.exists || snapshot.trusted) ? h('div', { className: 'pmcp-actions' }, h('span', { className: 'pmcp-badge', 'data-trusted': snapshot.trusted || undefined, 'data-warning': !snapshot.trusted || undefined }, t(snapshot.trusted ? 'trusted' : 'untrusted')),
-                h('button', { type: 'button', className: 'pmcp-btn', disabled: locked || !writable, onClick: () => {
-                  if (snapshot.trusted) void mutate('setTrusted', { trusted: false }, 'trustRemoved');
-                  else { setConfirmation({ kind: 'trust' }); setError(''); setNotice(''); }
-                } }, t(snapshot.trusted ? 'revokeTrust' : 'trust'))) : null),
+              !snapshot.exists ? h('p', { className: 'pmcp-caption' }, t('localNotCreated')) : null),
+              (snapshot.exists || snapshot.trusted) ? h('div', { className: 'pmcp-actions' }, h('span', { className: 'pmcp-badge', 'data-trusted': snapshot.trusted || undefined, 'data-warning': !snapshot.trusted || undefined }, t(snapshot.trusted ? 'trusted' : 'untrusted')),
+                h('button', { type: 'button', className: 'pmcp-btn', disabled: locked || !writable, onClick: toggleTrust }, t(snapshot.trusted ? 'revokeTrust' : 'trust'))) : null),
             !writable ? h('p', { className: 'pmcp-note' }, t('readOnly')) : null,
-            !global && !snapshot.trusted && snapshot.inherited ? h('p', { className: 'pmcp-note' }, t('localTrustHint')) : null,
-            !global && !snapshot.trusted ? h('p', { className: 'pmcp-note' }, t('untrustedDescription')) : null,
-            !global && snapshot.trusted && !snapshot.connections?.length && snapshot.servers?.some(row => row.config.enabled !== false)
+            !snapshot.trusted && snapshot.inherited ? h('p', { className: 'pmcp-note' }, t('localTrustHint')) : null,
+            snapshot.exists && !snapshot.trusted ? h('p', { className: 'pmcp-note' }, t('untrustedDescription')) : null,
+            snapshot.trusted && !snapshot.connections?.length && snapshot.servers?.some(row => row.config.enabled !== false)
               ? h('p', { className: 'pmcp-note', role: 'status' }, t('noConnections')) : null,
-            !global ? h('p', { className: 'pmcp-note' }, t('newSession')) : null),
+            h('p', { className: 'pmcp-note' }, t('newSession'))),
           confirmation ? h('section', { className: 'pmcp-card pmcp-confirm', ref: confirmationRef, tabIndex: -1, role: 'alert', 'aria-live': 'polite' },
-            h('h2', null, t(confirmation.kind === 'trust' ? 'confirmTrust' : 'deleteTitle', { name: confirmation.row?.name })),
-            h('p', { className: 'pmcp-muted' }, t(confirmation.kind === 'trust' ? 'trustDescription' : 'deleteDescription')),
+            h('h2', null, t('deleteTitle', { name: confirmation.name })),
+            h('p', { className: 'pmcp-muted' }, t('deleteDescription')),
             h('div', { className: 'pmcp-actions' }, h('button', { type: 'button', className: 'pmcp-btn', disabled: busy, onClick: () => setConfirmation(null) }, t('cancel')),
-              h('button', { type: 'button', className: 'pmcp-btn', 'data-primary': confirmation.kind === 'trust' || undefined, 'data-danger': confirmation.kind === 'delete' || undefined, disabled: busy, onClick: () => {
-                if (confirmation.kind === 'trust') void mutate('setTrusted', { trusted: true }, 'trustSaved');
-                else void mutate('removeServer', { revision: confirmation.revision, name: confirmation.row.name }, 'removed');
-              } }, t(confirmation.kind === 'trust' ? 'confirmTrust' : 'deleteConfirm')))) : null,
-          draft ? h(Editor, { draft, setDraft, global, busy, loading, stale, error, onReload: latest ? () => edit(latest) : null,
+              h('button', { type: 'button', className: 'pmcp-btn', 'data-danger': true, disabled: busy, onClick: confirmDelete }, t('deleteConfirm')))) : null,
+          draft ? h(Editor, { draft, setDraft, busy, loading, stale, error, onReload: latest ? () => edit(latest) : null,
             onSave: save, onCancel: () => { setDraft(null); setError(''); }, t }) : null,
-          h('section', { className: 'pmcp-card' }, h('h2', null, t(global ? 'globalServers' : 'localServers')),
+          h('section', { className: 'pmcp-card' }, h('h2', null, t('localServers')),
             snapshot.servers?.length
               ? h(ServerRows, { rows: snapshot.servers, snapshot, readonly: !writable, busy: locked, t, onEdit: edit,
-                onDelete: row => { setConfirmation({ kind: 'delete', row, revision: snapshot.revision }); setError(''); setNotice(''); },
+                onDelete: requestDelete,
                 onToggle: (row, enabled) => { void mutate('setEnabled', { revision: snapshot.revision, name: row.name, enabled }, 'enableSaved'); } })
-              : h('div', { className: 'pmcp-empty' }, h('strong', null, t(global ? 'globalEmptyTitle' : 'emptyTitle')),
-                h('p', { className: 'pmcp-muted' }, t(global ? 'globalEmptyDescription' : 'emptyDescription')),
+              : h('div', { className: 'pmcp-empty' }, h('strong', null, t('emptyTitle')),
+                h('p', { className: 'pmcp-muted' }, t('emptyDescription')),
                 h('button', { type: 'button', className: 'pmcp-btn', disabled: !writable || locked, onClick: () => edit(null) }, `+ ${t('add')}`))),
           snapshot.inherited ? h('section', { className: 'pmcp-card' }, h('h2', null, t('inheritedTitle')),
             h('p', { className: 'pmcp-muted' }, t('inheritedDescription')), h('code', { className: 'pmcp-path' }, snapshot.inherited.path),
             h(ServerRows, { rows: snapshot.inherited.servers || [], snapshot, readonly: true, t })) : null,
-          snapshot.registered?.length ? h('section', { className: 'pmcp-card' }, h('h2', null, t('registeredTitle')),
-            h('p', { className: 'pmcp-muted' }, t('registeredDescription')), h(ServerRows, { rows: snapshot.registered, snapshot, readonly: true, t })) : null,
           snapshot.connections?.length ? h('section', { className: 'pmcp-card' }, h('h2', null, t('connections')),
             h('p', { className: 'pmcp-caption' }, t('connectionHint')),
             h('ul', { className: 'pmcp-list' }, snapshot.connections.map((connection, index) => h('li', { className: 'pmcp-row', key: `${connection.sessionId || ''}:${connection.serverName}:${index}` },
@@ -498,18 +463,13 @@ window.__ModuleLoader__.load({
           return result.value;
         };
         const back = () => ctx.layout.selectPanel(null);
-        function GlobalPage(props) { return h(Manager, { ...props, global: true, api, back }); }
         function WorkspacePage(props) {
           // Drafts never leave this mounted workspace panel.
           const drafts = useRef(new Map());
           const selected = useSyncExternalStore(route.subscribe, route.getSnapshot, route.getSnapshot);
           return h(Manager, { ...props, key: selected.workspaceId || 'empty', workspaceId: selected.workspaceId, drafts: drafts.current, api, back });
         }
-        ctx.slots.inject('main', function* () {
-          yield ctx.slots.register({ name: 'main', key: GLOBAL_PANEL, locale: NS }, GlobalPage);
-          yield ctx.slots.register({ name: 'main', key: WORKSPACE_PANEL, locale: NS }, WorkspacePage);
-        });
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: GLOBAL_PANEL, order: 15, label: () => t('nav'), locale: NS }, McpIcon));
+        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: WORKSPACE_PANEL, locale: NS }, WorkspacePage));
         ctx.slots.inject('contextMenu.icon', () => ctx.slots.register({ name: 'contextMenu.icon', key: 'project-mcp.manage' }, McpIcon));
         ctx.effect(() => ctx.contextMenus.register({
           id: 'project-mcp.workspace', target: 'workspace', order: 350,

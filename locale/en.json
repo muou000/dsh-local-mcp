@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Project MCP",
-    "description": "Manage project MCP from each workspace menu and global MCP from the left sidebar. Configure servers, review configuration sources and connection states, and explicitly trust local workspace configurations. Each Agent has isolated project connections; inherited and plugin-managed configuration keeps its ownership rules."
+    "description": "Manage MCP servers from the workspace menu and review configuration sources and connection status. Each Agent connects independently to servers in trusted local workspaces."
   },
   "trustedRoots": "Trusted project roots",
   "startupTimeoutMs": "Startup timeout (ms)",

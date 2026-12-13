@@ -12,7 +12,7 @@ const { writeFileAtomic, withFileLock } = require('@deepseek-ai/dsh-atomic-write
 const McpClient = require('@deepseek-ai/dsh-mcp-client')
 const { scopeOf } = require('@deepseek-ai/dsh-scope')
 const PREFIX = 'dsh-local-mcp/manage/'
-const METHODS = ['getWorkspace', 'getGlobal', 'upsertServer', 'removeServer', 'setEnabled', 'setTrusted']
+const METHODS = ['getWorkspace', 'upsertServer', 'removeServer', 'setEnabled', 'setTrusted']
 const MAX_REQUEST = MAX_CONFIG_BYTES + 8192
 const problem = (code, message) => new ManagementError(code, message)
 
@@ -36,28 +36,6 @@ export async function isLocalWorkspace(ctx, workspace, signal) {
   const rel = relative(anchor, workspace.path)
   if (rel === '' || (!rel.startsWith('..') && !/^[/\\]|^[A-Za-z]:/.test(rel))) return false
   return true
-}
-
-function globalAdapter(ctx) {
-  function describe() {
-    const editor = ctx.get('configEditor'), settings = ctx.get('settings'), manager = ctx.get('mcpManager')
-    const entries = editor?.entries().filter(entry => entry.options.name === '@deepseek-ai/dsh-mcp-manager' && entry.fiber?.state === 2) ?? []
-    if (entries.length !== 1 || !settings || !manager) throw problem('global-unavailable', '全局 MCP 配置服务尚未就绪，请刷新后重试。')
-    const ns = entries[0].options.id
-    const descriptor = settings.describe({ redactSecrets: true }).find(row => row.ns === ns)
-    if (!descriptor) throw problem('global-unavailable', '无法读取全局 MCP 配置，请确认原生 MCP manager 已启用。')
-    return { settings, ns, descriptor, manager }
-  }
-  return {
-    read() {
-      const { descriptor, manager, settings } = describe()
-      return { revision: descriptor.revision, servers: descriptor.value.servers ?? {}, base: descriptor.base?.servers ?? {}, statuses: manager.list(), path: settings.documentPath }
-    },
-    async mutate(ops, expectedRevision) {
-      const { settings, ns } = describe()
-      await settings.mutate(ns, ops, expectedRevision)
-    },
-  }
 }
 
 /** Bounded RPC envelopes retain correlation and use the Connection's chosen carrier. */
@@ -106,9 +84,6 @@ export function registerManagementRoutes(ctx, service) {
           if (method === 'getWorkspace') {
             if (Object.keys(payload).some(key => key !== 'workspaceId')) throw problem('bad-request', '请求含有不支持的字段。')
             value = await service.getWorkspace(payload.workspaceId, request.signal)
-          } else if (method === 'getGlobal') {
-            if (Object.keys(payload).length) throw problem('bad-request', '全局读取不接受额外字段。')
-            value = service.getGlobal()
           } else if (method === 'setTrusted') {
             if (ctx.get('agents')?.currentInitiator?.()) throw problem('user-only', '项目授权只能由用户在界面确认。')
             value = await service.setTrusted(payload, { user: true, signal: request.signal })
@@ -128,7 +103,7 @@ export async function assertToolWriteAccess(ctx, service, request, exec) {
   const policy = ctx.get('sandboxPolicy')?.resolve({ session: exec.agent?.session })
   if (!policy || policy.mode === 'read-only') throw problem('permission', '当前会话为只读权限，不能修改 MCP 配置。可由用户在管理界面操作。')
   if (policy.mode === 'danger-full-access') return
-  if (policy.mode !== 'workspace-write' || request.scope === 'global') throw problem('permission', '修改全局 MCP 配置需要完整访问权限，或由用户在界面操作。')
+  if (policy.mode !== 'workspace-write') throw problem('permission', '当前会话没有工作区写入权限，不能修改 MCP 配置。')
   const location = await service.workspace(request.workspaceId, exec.signal)
   const allowed = [policy.workspaceRoot, ...(policy.additionalWritableRoots ?? [])]
   for (const [index, path] of allowed.entries()) {
@@ -146,28 +121,26 @@ export async function assertToolWriteAccess(ctx, service, request, exec) {
 export function registerManagementTool(ctx, service) {
   ctx.tools.register({
     name: 'project_mcp_manage',
-    description: 'Read or edit workspace or global MCP servers through the same service as the MCP management UI. Read results hide environment/header values. Trust grants are user-only and cannot be changed by this tool. Workspace writes apply to new/resumed Agents and empty sessions without project connections.',
+    description: 'Read or edit workspace MCP servers through the same service as the MCP management UI. Read results hide environment/header values. Trust grants are user-only and cannot be changed by this tool. Workspace writes apply to new/resumed Agents and empty sessions without project connections.',
     parameters: {
       type: 'object', properties: {
         action: { type: 'string', enum: ['read', 'upsert', 'remove', 'set_enabled'] },
-        scope: { type: 'string', enum: ['workspace', 'global'] },
-        workspaceId: { type: 'string' }, revision: { type: ['string', 'integer'] },
+        workspaceId: { type: 'string' }, revision: { type: 'string' },
         name: { type: 'string' }, originalName: { type: 'string' },
         config: { type: 'object', additionalProperties: true }, enabled: { type: 'boolean' },
-      }, required: ['action', 'scope'], additionalProperties: false,
+      }, required: ['action', 'workspaceId'], additionalProperties: false,
     },
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
     },
     async execute(input, exec) {
-      if (Object.keys(input).some(key => !['action', 'scope', 'workspaceId', 'revision', 'name', 'originalName', 'config', 'enabled'].includes(key))) throw problem('bad-request', '请求含有不支持的字段。')
+      if (Object.keys(input).some(key => !['action', 'workspaceId', 'revision', 'name', 'originalName', 'config', 'enabled'].includes(key))) throw problem('bad-request', '请求含有不支持的字段。')
       const { action, ...request } = input
       try {
-        if (!['workspace', 'global'].includes(input.scope)) throw problem('bad-request', '不支持的配置范围。')
         if (action !== 'read') await assertToolWriteAccess(ctx, service, request, exec)
         let value
-        if (action === 'read') value = input.scope === 'global' ? service.getGlobal() : await service.getWorkspace(input.workspaceId, exec.signal)
+        if (action === 'read') value = await service.getWorkspace(input.workspaceId, exec.signal)
         else if (action === 'upsert') value = await service.upsertServer(request, exec.signal)
         else if (action === 'remove') value = await service.removeServer(request, exec.signal)
         else if (action === 'set_enabled') value = await service.setEnabled(request, exec.signal)
@@ -183,7 +156,7 @@ export function installManagement(ctx, controller) {
   ctx.inject(['workspaceRegistry', 'connection'], inner => {
     const service = new McpManagement({
       workspaces: inner.workspaceRegistry, isLocalWorkspace: (workspace, signal) => isLocalWorkspace(inner, workspace, signal),
-      isTrusted: controller.isTrusted, global: globalAdapter(inner), writeFileAtomic, withFileLock,
+      isTrusted: controller.isTrusted, writeFileAtomic, withFileLock,
       globalNames: () => {
         const names = new Set(inner.get('mcpManager')?.list().map(row => row.name) ?? [])
         for (const fiber of inner.registry.get(McpClient.apply)?.fibers ?? []) if (fiber.uid !== null && scopeOf(fiber.ctx) === undefined && typeof fiber.config?.serverName === 'string') names.add(fiber.config.serverName)
