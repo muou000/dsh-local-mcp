@@ -1,6 +1,6 @@
 {
   "name": "@muou000/dsh-local-mcp",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Visual management of global and workspace MCP servers with isolated project connections.",
   "type": "module",
   "license": "MIT",
@@ -18,13 +18,13 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "runtime.js", "controller.js", "config.js", "management.js", "management-host.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md", "LICENSE", "examples/mcp.json"],
+  "files": ["index.js", "runtime.js", "controller.js", "connection-status.js", "config.js", "management.js", "management-host.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md", "LICENSE", "examples/mcp.json"],
   "scripts": {
     "check": "node scripts/check-package.mjs && node scripts/check-workflows.mjs",
     "test": "node --test test/*.test.js"
   },
   "devDependencies": { "yaml": "2.9.1" },
-  "engines": { "node": ">=24", "dsh": ">=0.2.2-rc.5 <0.3.0" },
+  "engines": { "node": ">=24", "dsh": ">=0.3.0-rc.1 <0.4.0" },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

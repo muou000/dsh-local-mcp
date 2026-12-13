@@ -5,6 +5,7 @@ import { realpathSync } from 'node:fs'
 import { MAX_CONFIG_BYTES } from './config.js'
 import { McpManagement, ManagementError, publicFailure, redactView } from './management.js'
 import { installedRequire } from './runtime.js'
+import { getProjectConnectionStatus } from './connection-status.js'
 
 const require = installedRequire()
 const { writeFileAtomic, withFileLock } = require('@deepseek-ai/dsh-atomic-write')
@@ -185,23 +186,21 @@ export function installManagement(ctx, controller) {
       isTrusted: controller.isTrusted, global: globalAdapter(inner), writeFileAtomic, withFileLock,
       globalNames: () => {
         const names = new Set(inner.get('mcpManager')?.list().map(row => row.name) ?? [])
-        for (const fiber of inner.registry.get(McpClient)?.fibers ?? []) if (fiber.uid !== null && scopeOf(fiber.ctx) === undefined && typeof fiber.config?.serverName === 'string') names.add(fiber.config.serverName)
+        for (const fiber of inner.registry.get(McpClient.apply)?.fibers ?? []) if (fiber.uid !== null && scopeOf(fiber.ctx) === undefined && typeof fiber.config?.serverName === 'string') names.add(fiber.config.serverName)
         return [...names]
       },
       connections: root => {
         const result = []
         const sessions = new Map(controller.snapshot().filter(record => record.root === root).map(record => [record.agent, record]))
         if (!sessions.size) return result
-        for (const fiber of inner.registry.get(McpClient)?.fibers ?? []) {
-          if (fiber.uid === null) continue
-          const record = sessions.get(scopeOf(fiber.ctx))
-          const serverName = fiber.config?.serverName
-          if (!record?.serverNames.includes(serverName)) continue
-          const status = McpClient.connectionStatusOf(fiber)?.current()
-          result.push({
-            sessionId: record.sessionId, serverName, state: status?.state ?? 'connecting',
-            ...(status?.state === 'connected' ? { toolCount: status.toolCount } : {}),
-          })
+        for (const [agent, record] of sessions) {
+          for (const serverName of record.serverNames) {
+            const status = getProjectConnectionStatus(agent, serverName)?.current()
+            result.push({
+              sessionId: record.sessionId, serverName, state: status?.state ?? 'connecting',
+              ...(status?.state === 'connected' ? { toolCount: status.toolCount } : {}),
+            })
+          }
         }
         return result
       },

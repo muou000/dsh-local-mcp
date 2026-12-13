@@ -1,11 +1,13 @@
 import { createController, waitForStartup } from './controller.js'
 import { installedRequire } from './runtime.js'
 import { installManagement, isLocalWorkspace } from './management-host.js'
+import { setProjectConnectionStatus } from './connection-status.js'
 
 // Resolve shipped packages from the running installation, never the user's project.
 const require = installedRequire()
 const z = require('@deepseek-ai/schemastery')
 const McpClient = require('@deepseek-ai/dsh-mcp-client')
+const { McpClientHost } = require('@deepseek-ai/dsh-mcp-client')
 const { scopeOf, scopeChainOf } = require('@deepseek-ai/dsh-scope')
 const { symbols } = require('@deepseek-ai/cordis')
 const { LocalFileSystem } = require('@deepseek-ai/dsh-fs-local')
@@ -23,7 +25,7 @@ export const Config = z.object({
 export function inheritedServerNames(ctx, agent) {
   const names = new Set(ctx.get('mcpManager')?.list().map(server => server.name) ?? [])
   const inheritedScopes = new Set(scopeChainOf(agent))
-  for (const fiber of ctx.registry.get(McpClient)?.fibers ?? []) {
+  for (const fiber of ctx.registry.get(McpClient.apply)?.fibers ?? []) {
     const scope = scopeOf(fiber.ctx)
     if (fiber.uid !== null && (scope === undefined || inheritedScopes.has(scope))) {
       if (typeof fiber.config?.serverName === 'string') names.add(fiber.config.serverName)
@@ -55,20 +57,24 @@ const connections = {
     // Parallel startup has one shared failure boundary: Cordis unwinds all children.
     const deadline = Date.now() + options.startupTimeoutMs
     signal.throwIfAborted()
+    const host = new McpClientHost(ctx)
+    const scope = scopeOf(ctx)
+    const instances = []
+    const removeStatuses = []
     const startup = Promise.all(servers.map(async server => {
-      const fiber = ctx.plugin(McpClient, {
+      const config = host.validate({
         ...server,
         startupTimeoutMs: options.startupTimeoutMs,
         toolCallTimeoutMs: options.toolCallTimeoutMs,
         closeTimeoutMs: options.closeTimeoutMs,
         expandTemplates: true,
-        // Strict mode disposes the native supervisor before its first retry.
         failOnStartupError: false,
-      })
-      await fiber
-      // FiberState.ACTIVE = 2 in the pinned Cordis 4.1 runtime (const enum).
-      if (fiber.uid === null || fiber.state !== 2) throw new Error(`Project MCP client ${server.serverName} did not activate.`)
-      await waitForStartup(McpClient.connectionStatusOf(fiber), deadline, signal)
+      }, ['workspace', server.serverName])
+      const instance = host.mount(config)
+      instances.push(instance)
+      const status = await instance.ready
+      removeStatuses.push(setProjectConnectionStatus(scope, server.serverName, status))
+      await waitForStartup(status, deadline, signal)
     }))
     // Cordis waits for this apply() before unloading its still-starting children.
     const cancelled = Promise.withResolvers()
@@ -78,9 +84,17 @@ const connections = {
       if (signal.aborted) cancel()
       await Promise.race([startup, cancelled.promise])
       if (signal.aborted) return
+    } catch (error) {
+      await Promise.allSettled(instances.map(instance => instance.dispose()))
+      removeStatuses.forEach(remove => remove())
+      throw error
     } finally {
       signal.removeEventListener('abort', cancel)
     }
+    ctx.effect(() => () => {
+      removeStatuses.forEach(remove => remove())
+      return Promise.all(instances.map(instance => instance.dispose()))
+    }, 'project-mcp: connections')
     if (servers.some(server => server.serverName === 'codegraph')) registerCodeGraphGuidance(ctx)
   },
 }

@@ -2,9 +2,9 @@
 
 [GitHub](https://github.com/muou000/dsh-local-mcp) · [CI](https://github.com/muou000/dsh-local-mcp/actions/workflows/ci.yml) · [npm](https://www.npmjs.com/package/@muou000/dsh-local-mcp)
 
-按工作区配置为每个 Agent 单独挂载 DSH MCP client，支持全局和工作区的可视化 MCP 管理。适配 **DSH 0.2.2-rc.5**，无需修改 DSH 核心。项目之间可复用服务名称，同时使用不同的命令、地址、环境变量和工作目录。
+按工作区配置为每个 Agent 单独挂载 DSH MCP client，支持全局和工作区的可视化 MCP 管理。适配 **DSH 0.3.0-rc.1 及后续 0.3.x**，无需修改 DSH 核心。项目之间可复用服务名称，同时使用不同的命令、地址、环境变量和工作目录。
 
-**0.2.2** 修复初次握手取消、并发关闭和重新授权时的连接问题。管理页会保留编辑草稿、核对保存冲突，并汇总多会话连接状态。全局服务即使尚未出现在状态列表中，也不会被同名新增操作覆盖。
+**0.3.0** 适配 DSH 0.3 MCP client 的 `McpClientHost` 管理接口，保留初次握手取消、并发关闭、重新授权、多会话连接状态和配置冲突保护。
 
 ## 图形化管理
 
