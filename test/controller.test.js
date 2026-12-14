@@ -374,6 +374,73 @@ test('backfill queues busy Agents and does not hold plugin activation open', asy
   await controller.dispose()
 })
 
+for (const mode of ['backfill', 'reconnect']) {
+  test(`${mode} survives a long model turn and mounts exactly once after idle`, async t => {
+    const idle = deferred(), connected = deferred()
+    let busy = true, claims = 0
+    const { controller, mounted } = setup({ changed({ state }) {
+      if (!busy && state === 'connected') connected.resolve()
+    } })
+    t.after(() => controller.dispose())
+    const a = agent()
+    a.whenIdle = () => idle.promise
+    a.runMaintenance = task => {
+      claims++
+      if (busy) throw Error(`agent "${a.session.id}" already has active work`)
+      return task(new AbortController().signal)
+    }
+    if (mode === 'reconnect') await controller.attach(a)
+    const before = mounted.length
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const result = mode === 'backfill' ? await controller.backfill([a])
+      : await controller.reconcile([a], resolve('fixture'), { force: true })
+    assert.equal(result[0].state, 'queued')
+    t.mock.timers.tick(60 * 60 * 1000)
+    await new Promise(resolve => setImmediate(resolve))
+    t.mock.timers.reset()
+    assert.equal(controller.stateOf(a), 'queued')
+    assert.equal(claims, 1)
+    assert.equal(mounted.length, before)
+    if (before) assert.equal(mounted[0].fiber.disposed, false)
+    busy = false
+    idle.resolve()
+    await connected.promise
+    assert.equal(claims, 2)
+    assert.equal(mounted.length, before + 1)
+    assert.equal(controller.snapshot().length, 1)
+  })
+}
+
+test('plugin unload cancels waiting backfill even when the turn never finishes', async () => {
+  const { controller, mounted } = setup()
+  const a = agent()
+  a.whenIdle = () => new Promise(() => {})
+  a.runMaintenance = () => { throw Error(`agent "${a.session.id}" already has active work`) }
+  assert.equal((await controller.backfill([a]))[0].state, 'queued')
+  await controller.dispose()
+  assert.equal(mounted.length, 0)
+  assert.equal(a.effects.size, 0)
+})
+
+test('revoking trust cancels pending backfill before discovery starts', async () => {
+  const { controller, mounted } = setup()
+  const a = agent(), idle = deferred()
+  let busy = true
+  a.whenIdle = () => idle.promise
+  a.runMaintenance = task => {
+    if (busy) throw Error('busy')
+    return task(new AbortController().signal)
+  }
+  assert.equal((await controller.backfill([a]))[0].state, 'queued')
+  await controller.revoke(a.session.header.cwd)
+  busy = false
+  idle.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(mounted.length, 0)
+  assert.notEqual(controller.stateOf(a), 'queued')
+  await controller.dispose()
+})
+
 test('unconfirmed MCP cleanup blocks reconnect and reports failed state', async () => {
   const { controller, mounted } = setup()
   const a = agent()

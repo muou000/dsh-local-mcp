@@ -59,8 +59,7 @@ export function startupFailureDetail(serverName, status) {
 /** Dependencies are explicit so lifecycle races can be tested without a Host or model. */
 export function createController({ config, mount, inheritedNames, isLocal, logger,
   isBlank = () => false, changed,
-  discover = discoverConfig, load = loadWorkspaceConfig, canonicalize = realpath,
-  maintenanceTimeoutMs = 300_000 }) {
+  discover = discoverConfig, load = loadWorkspaceConfig, canonicalize = realpath }) {
   const records = new Map()
   let closed = false
   let closing
@@ -265,12 +264,6 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
     // The caller receives either the completed result or an immediate queue
     // acknowledgement. Teardown always waits for the separate ticket.promise.
     const resolveStarted = started.resolve
-    let timer = setTimeout(() => controller.abort(Object.assign(new Error('Project MCP maintenance timed out'), { name: 'TimeoutError' })), maintenanceTimeoutMs)
-    const clearQueueTimer = () => {
-      if (!timer) return
-      clearTimeout(timer)
-      timer = undefined
-    }
 
     async function attempt(force) {
       if (closed || record.stopped || controller.signal.aborted) return record.cleanupFailed ? 'failed' : 'skipped'
@@ -280,7 +273,6 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
       ticket.phase = 'claiming'
       const callback = async signal => {
         callbackStarted = true
-        clearQueueTimer()
         ticket.phase = 'running'
         const combined = AbortSignal.any([controller.signal, signal])
         if (combined.aborted || closed || record.stopped) return record.cleanupFailed ? 'failed' : 'skipped'
@@ -318,7 +310,7 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
           resolveStarted('queued')
           await abortable(controller.signal, record.ready)
         }
-        let force = ticket.force
+        let force = ticket.force, lostClaims = 0
         while (!closed && !record.stopped && !controller.signal.aborted) {
           try {
             result = await attempt(force)
@@ -336,12 +328,14 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
             setState(agent, record, 'queued')
             resolveStarted('queued')
             ticket.phase = 'waiting'
+            // A turn can outlive any fixed queue deadline. Wait on the Agent's
+            // lifecycle and only start the MCP budget once maintenance begins.
             await awaitIdle()
             if (controller.signal.aborted) throw controller.signal.reason
             force = ticket.force || force
-            // If another operation wins the race after whenIdle, yield before
-            // retrying so repeated claims remain bounded by the timeout.
-            await abortable(controller.signal, new Promise(resolve => setTimeout(resolve, 0)))
+            // Yield after a lost claim so a provider reporting idle too early
+            // cannot starve cancellation or cleanup with a microtask loop.
+            if (lostClaims++ > 0) await abortable(controller.signal, new Promise(resolve => setTimeout(resolve, 10)))
           }
         }
         if (controller.signal.aborted || closed || record.stopped) {
@@ -349,11 +343,8 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
           setState(agent, record, result)
           resolveStarted(result)
         }
-      } catch (error) {
-        if (controller.signal.reason?.name === 'TimeoutError') {
-          result = 'failed'
-          logger.warn(`Project MCP maintenance timed out for session ${agent.session.id}.`)
-        } else if (controller.signal.aborted || record.stopped || closed) {
+      } catch {
+        if (controller.signal.aborted || record.stopped || closed) {
           result = record.cleanupFailed ? 'failed' : 'skipped'
         } else {
           result = 'failed'
@@ -362,7 +353,6 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
         setState(agent, record, result)
         resolveStarted(result)
       } finally {
-        clearQueueTimer()
         if (record.maintenance === ticket) {
           record.maintenance = undefined
           record.maintenanceRoot = undefined
@@ -475,7 +465,8 @@ export function createController({ config, mount, inheritedNames, isLocal, logge
   }
 
   async function revoke(root) {
-    const affected = [...records].filter(([, record]) => record.root === root || record.maintenanceRoot === root)
+    const affected = [...records].filter(([agent, record]) => record.root === root || record.maintenanceRoot === root
+      || (record.maintenance && !record.maintenanceRoot && agent.session.header.cwd === root))
     for (const [, record] of affected) record.maintenance?.controller.abort(new Error('Workspace trust revoked'))
     await Promise.all(affected.map(([agent, record]) => release(agent, record)))
     await Promise.all(affected.map(([, record]) => record.ready))
