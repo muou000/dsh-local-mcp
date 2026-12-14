@@ -35,31 +35,6 @@ export function inheritedServerNames(ctx, agent) {
   return names
 }
 
-const CODEGRAPH_TOOL = 'mcp__codegraph__codegraph_explore'
-const MISSING_CODEGRAPH = `[Project MCP] ${CODEGRAPH_TOOL} is unavailable in this step. Use local search as needed.`
-
-function registerCodeGraphGuidance(ctx) {
-  ctx.inject(['systemPrompt', 'tools'], inner => {
-    inner.systemPrompt.section({
-      name: 'project-mcp:codegraph',
-      order: inner.systemPrompt.getSectionOrder('MCP_SERVERS'),
-      interpolate: false,
-      // A blank desktop session can switch roots after agent/created. PTC only
-      // declares run_code directly. Never persist that transient view in the inbox.
-      text: ({ scope, toolStep }) => {
-        const tools = toolStep && toolStep.agent === scope ? toolStep.declarations : inner.tools.getAll(scope)
-        if (tools.some(tool => tool.name === CODEGRAPH_TOOL)) {
-          return `Prefer ${CODEGRAPH_TOOL} for indexed workspace source and reuse the returned code. Use grep or read for gaps, stale results, non-indexed files, or required verification.`
-        }
-        if (tools.some(tool => tool.name === 'run_code')) return ''
-        return MISSING_CODEGRAPH
-      },
-      replacement: 'Use the current step’s CodeGraph tool declarations and guidance.',
-      retirement: 'The earlier project CodeGraph guidance no longer applies.',
-    })
-  })
-}
-
 const connections = {
   name: 'project-mcp-connections',
   async apply(ctx, { servers, options, signal, markCleanupFailed, changed }) {
@@ -121,7 +96,6 @@ const connections = {
       signal.removeEventListener('abort', cancel)
     }
     ctx.effect(() => close, 'project-mcp: connections')
-    if (servers.some(server => server.serverName === 'codegraph')) registerCodeGraphGuidance(ctx)
   },
 }
 
