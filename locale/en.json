@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Project MCP",
-    "description": "Manage MCP servers from the workspace menu and review configuration sources and connection status. Each Agent connects independently to servers in trusted local workspaces."
+    "description": "Manage workspace MCP servers, test trusted configurations, apply changes to active sessions, and review live connection status and tool visibility. Each Agent connects independently."
   },
   "trustedRoots": "Trusted project roots",
   "startupTimeoutMs": "Startup timeout (ms)",

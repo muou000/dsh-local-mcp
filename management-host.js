@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { realpath, lstat } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
 import { MAX_CONFIG_BYTES } from './config.js'
@@ -9,10 +9,10 @@ import { getProjectConnectionStatus } from './connection-status.js'
 
 const require = installedRequire()
 const { writeFileAtomic, withFileLock } = require('@deepseek-ai/dsh-atomic-write')
-const McpClient = require('@deepseek-ai/dsh-mcp-client')
-const { scopeOf } = require('@deepseek-ai/dsh-scope')
+const { McpClientHost } = require('@deepseek-ai/dsh-mcp-client')
+const { ToolStep } = require('@deepseek-ai/dsh-tools/pipeline')
 const PREFIX = 'dsh-local-mcp/manage/'
-const METHODS = ['getWorkspace', 'upsertServer', 'removeServer', 'setEnabled', 'setTrusted']
+const METHODS = ['getWorkspace', 'upsertServer', 'removeServer', 'setEnabled', 'setTrusted', 'probeServer', 'reconnect', 'watchConnections']
 const MAX_REQUEST = MAX_CONFIG_BYTES + 8192
 const problem = (code, message) => new ManagementError(code, message)
 
@@ -121,26 +121,49 @@ export async function assertToolWriteAccess(ctx, service, request, exec) {
 export function registerManagementTool(ctx, service) {
   ctx.tools.register({
     name: 'project_mcp_manage',
-    description: 'Read or edit workspace MCP servers through the same service as the MCP management UI. Read results hide environment/header values. Trust grants are user-only and cannot be changed by this tool. Workspace writes apply to new/resumed Agents and empty sessions without project connections.',
+    description: 'Read workspace MCP config, sessions and direct tools. Omit workspaceId for this session. Use the returned revision for changes, probe (test a saved server by name) or reconnect (apply to one sessionId or all live workspace sessions when omitted). Busy sessions reconnect when idle. Read results hide environment/header values. Trust grants are user-only.',
     parameters: {
       type: 'object', properties: {
-        action: { type: 'string', enum: ['read', 'upsert', 'remove', 'set_enabled'] },
-        workspaceId: { type: 'string' }, revision: { type: 'string' },
+        action: { type: 'string', enum: ['read', 'upsert', 'remove', 'set_enabled', 'probe', 'reconnect'] },
+        workspaceId: { type: 'string', description: 'Workspace ID from a previous read. Defaults to the current workspace.' },
+        revision: { type: 'string' }, sessionId: { type: 'string', description: 'For reconnect, use current for this Agent or an ID in sessions. Omit to reconnect all sessions in the workspace.' },
         name: { type: 'string' }, originalName: { type: 'string' },
         config: { type: 'object', additionalProperties: true }, enabled: { type: 'boolean' },
-      }, required: ['action', 'workspaceId'], additionalProperties: false,
+      }, required: ['action'], additionalProperties: false,
     },
     output: {
       schema: { type: 'object', additionalProperties: true },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }],
     },
     async execute(input, exec) {
-      if (Object.keys(input).some(key => !['action', 'workspaceId', 'revision', 'name', 'originalName', 'config', 'enabled'].includes(key))) throw problem('bad-request', '请求含有不支持的字段。')
+      if (Object.keys(input).some(key => !['action', 'workspaceId', 'revision', 'name', 'originalName', 'config', 'enabled', 'sessionId'].includes(key))) throw problem('bad-request', '请求含有不支持的字段。')
       const { action, ...request } = input
       try {
+        if (request.workspaceId === undefined || (typeof request.workspaceId === 'string' && isAbsolute(request.workspaceId))) {
+          const session = exec.agent?.session
+          const path = request.workspaceId ?? session?.header.cwd
+          const rows = ctx.workspaceRegistry.list()
+          const current = request.workspaceId === undefined && session && rows.find(row => row.sessionIds?.includes(session.id))
+          const matches = rows.filter(row => row.path === path)
+          const workspace = current || (matches.length === 1 && matches[0])
+          if (!workspace) throw problem('workspace-not-found', '无法确定工作区，请提供工作区 ID。')
+          request.workspaceId = workspace.id
+        }
         if (action !== 'read') await assertToolWriteAccess(ctx, service, request, exec)
         let value
-        if (action === 'read') value = await service.getWorkspace(input.workspaceId, exec.signal)
+        if (action === 'read') {
+          value = await service.getWorkspace(request.workspaceId, exec.signal)
+          const current = exec.agent?.session.id
+          if (current && value.sessions.some(row => row.sessionId === current)) value.currentSessionId = current
+        }
+        else if (action === 'probe') return await service.probeServer(request, exec.signal)
+        else if (action === 'reconnect') {
+          if (request.sessionId === 'current') {
+            if (!exec.agent?.session.id) throw problem('session-not-found', '没有可重连的当前会话。')
+            request.sessionId = exec.agent.session.id
+          }
+          return await service.reconnect(request, exec.signal)
+        }
         else if (action === 'upsert') value = await service.upsertServer(request, exec.signal)
         else if (action === 'remove') value = await service.removeServer(request, exec.signal)
         else if (action === 'set_enabled') value = await service.setEnabled(request, exec.signal)
@@ -151,34 +174,68 @@ export function registerManagementTool(ctx, service) {
   })
 }
 
-export function installManagement(ctx, controller) {
+function connectionViews(ctx, controller, root) {
+  const result = []
+  for (const { agent, sessionId, serverNames, root: source } of controller.snapshot()) {
+    if (source !== root) continue
+    let declared
+    try { declared = ToolStep.capture(ctx.tools, agent).declarations } catch { /* Root is being replaced. */ }
+    const program = declared?.length === 1 && declared[0].name === 'run_code'
+    for (const serverName of serverNames) {
+      const handle = getProjectConnectionStatus(agent, serverName)
+      const status = handle?.current()
+      const tools = declared?.filter(definition => {
+        for (let item = definition; item; item = item.origin) if (handle?.registers(item)) return true
+        return false
+      }).map(tool => tool.name) ?? []
+      result.push({
+        sessionId, serverName, state: status?.state ?? 'connecting',
+        ...(status?.state === 'connected' ? { toolCount: status.toolCount } : {}),
+        visibility: !declared ? 'unknown' : program ? 'program' : 'direct', tools,
+      })
+    }
+  }
+  return result
+}
+
+export function installManagement(ctx, controller, updates, config, globalNames) {
   const ownerEntry = ctx.fiber.entry
   ctx.inject(['workspaceRegistry', 'connection'], inner => {
+    const host = new McpClientHost(inner.isolate('mcpClientHost'))
+    const probes = new Set()
+    const lifetime = new AbortController()
+    async function stopProbes(root) {
+      const active = [...probes].filter(probe => !root || probe.root === root)
+      for (const probe of active) probe.cancel.abort()
+      await Promise.allSettled(active.map(probe => probe.done))
+    }
+    inner.effect(() => async () => { lifetime.abort(); await stopProbes() }, 'project-mcp.probes')
+    function workspaceAgents(root) {
+      const mounted = new Set(controller.snapshot().filter(row => row.root === root).map(row => row.agent))
+      return inner.agents.list().filter(agent => agent.session.header.cwd === root || mounted.has(agent))
+    }
     const service = new McpManagement({
       workspaces: inner.workspaceRegistry, isLocalWorkspace: (workspace, signal) => isLocalWorkspace(inner, workspace, signal),
       isTrusted: controller.isTrusted, writeFileAtomic, withFileLock,
-      globalNames: () => {
-        const names = new Set(inner.get('mcpManager')?.list().map(row => row.name) ?? [])
-        for (const fiber of inner.registry.get(McpClient.apply)?.fibers ?? []) if (fiber.uid !== null && scopeOf(fiber.ctx) === undefined && typeof fiber.config?.serverName === 'string') names.add(fiber.config.serverName)
-        return [...names]
+      globalNames,
+      sessions: root => workspaceAgents(root).map(agent => ({ sessionId: agent.session.id, state: controller.stateOf(agent) })),
+      connections: root => connectionViews(inner, controller, root),
+      waitForChange: (signal, timeout) => updates.wait(AbortSignal.any([lifetime.signal, signal].filter(Boolean)), timeout),
+      async probe(root, server, signal) {
+        const validated = host.validate({ ...server, expandTemplates: true, closeTimeoutMs: config.closeTimeoutMs }, ['workspace', server.serverName])
+        const cancel = new AbortController()
+        const probeSignal = AbortSignal.any([cancel.signal, lifetime.signal, signal].filter(Boolean))
+        probeSignal.throwIfAborted()
+        const probe = { root, cancel, done: host.probe(validated, { timeoutMs: Math.min(config.startupTimeoutMs, 10000), maxToolNames: 100, signal: probeSignal }) }
+        probes.add(probe)
+        try { return await probe.done } finally { probes.delete(probe) }
       },
-      connections: root => {
-        const result = []
-        const sessions = new Map(controller.snapshot().filter(record => record.root === root).map(record => [record.agent, record]))
-        if (!sessions.size) return result
-        for (const [agent, record] of sessions) {
-          for (const serverName of record.serverNames) {
-            const status = getProjectConnectionStatus(agent, serverName)?.current()
-            result.push({
-              sessionId: record.sessionId, serverName, state: status?.state ?? 'connecting',
-              ...(status?.state === 'connected' ? { toolCount: status.toolCount } : {}),
-            })
-          }
-        }
-        return result
+      async revoke(root) { await Promise.all([stopProbes(root), controller.revoke(root)]) },
+      reconcile(root, options) {
+        let agents = workspaceAgents(root)
+        if (options?.sessionId) agents = agents.filter(agent => agent.session.id === options.sessionId)
+        return controller.reconcile(agents, root, options)
       },
-      revoke: controller.revoke,
-      prepareBlank: controller.prepareBlank,
       async saveTrust(root, enabled) {
         const editor = inner.get('configEditor')
         if (!editor || !ownerEntry) throw problem('settings-unavailable', '当前运行方式不支持保存项目信任设置。')

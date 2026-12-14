@@ -309,27 +309,30 @@ export async function loadWorkspaceConfig(anchor, { env = process.env } = {}) {
 
   const text = await readConfigText(path);
   const config = parseConfigDocument(text, path);
-  const entries = Object.entries(config.mcpServers);
-
-  const servers = [];
-  for (const [serverName, value] of entries) {
-    if (value.enabled === false) continue;
-    const server = { serverName, transport: value.transport };
-    const field = `mcpServers.${serverName}`;
-    if (value.transport === 'stdio') {
-      server.command = value.command;
-      if (has(value, 'args')) server.args = [...value.args];
-      if (has(value, 'env')) server.env = expandMap(value.env, env, path, `${field}.env`);
-      server.cwd = has(value, 'cwd') ? resolve(root, value.cwd) : root;
-    } else {
-      server.url = value.url;
-      if (has(value, 'headers')) {
-        server.headers = expandMap(value.headers, env, path, `${field}.headers`, { header: true });
-      }
-    }
-    servers.push(server);
-  }
+  const servers = Object.entries(config.mcpServers)
+    .filter(([, value]) => value.enabled !== false)
+    .map(([name, value]) => resolveServer(name, value, root, path, env));
   return { root, path, servers };
+}
+
+/** Resolve one stored entry for a probe without enabling it or loading other servers. */
+export function resolveServer(serverName, stored, root, path, env = process.env) {
+  const value = { ...stored, enabled: true };
+  validateServer(value, serverName, path);
+  const server = { serverName, transport: value.transport };
+  const field = `mcpServers.${serverName}`;
+  if (value.transport === 'stdio') {
+    server.command = value.command;
+    if (has(value, 'args')) server.args = [...value.args];
+    if (has(value, 'env')) server.env = expandMap(value.env, env, path, `${field}.env`);
+    server.cwd = has(value, 'cwd') ? resolve(root, value.cwd) : root;
+  } else {
+    server.url = value.url;
+    if (has(value, 'headers')) {
+      server.headers = expandMap(value.headers, env, path, `${field}.headers`, { header: true });
+    }
+  }
+  return server;
 }
 
 /** Validate stored configuration without resolving Host environment or credentials. */

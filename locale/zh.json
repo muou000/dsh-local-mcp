@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "项目 MCP",
-    "description": "从工作区菜单管理本地 MCP 服务器，查看配置来源和连接状态。信任工作区后，每个 Agent 独立连接项目服务。"
+    "description": "管理工作区 MCP 服务器、测试已信任的配置、将更改应用到活动会话，并查看实时连接状态和工具可见范围。每个 Agent 独立连接。"
   },
   "trustedRoots": "信任的项目根目录",
   "startupTimeoutMs": "启动超时（毫秒）",

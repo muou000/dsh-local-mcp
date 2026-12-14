@@ -13,3 +13,28 @@ export function setProjectConnectionStatus(scope, serverName, status) {
 export function getProjectConnectionStatus(scope, serverName) {
   return scopes.get(scope)?.get(serverName)
 }
+
+/** Wake active management views without retaining Agents or exposing server data.
+ * Callers compare their workspace snapshot before waiting and after every wake. */
+export function createStatusUpdates() {
+  const waiters = new Set()
+  return {
+    changed() {
+      for (const wake of waiters) wake()
+    },
+    wait(signal, timeoutMs) {
+      signal?.throwIfAborted()
+      return new Promise(resolve => {
+        function wake() {
+          clearTimeout(timer)
+          waiters.delete(wake)
+          signal?.removeEventListener('abort', wake)
+          resolve()
+        }
+        const timer = setTimeout(wake, timeoutMs)
+        waiters.add(wake)
+        signal?.addEventListener('abort', wake, { once: true })
+      })
+    },
+  }
+}

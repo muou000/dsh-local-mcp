@@ -2,6 +2,7 @@ import { createInterface } from 'node:readline'
 import { existsSync, writeFileSync } from 'node:fs'
 
 const marker = process.env.MCP_FIXTURE_MARKER ?? 'fixture'
+const toolName = process.env.MCP_FIXTURE_TOOL ?? (marker === 'flaky' ? 'codegraph_explore' : 'identity')
 const identity = () => ({ marker, cwd: process.cwd(), pid: process.pid })
 function result(request) {
   switch (request.method) {
@@ -14,8 +15,7 @@ function result(request) {
         process.exit(1)
       }
       if (marker === 'resources-only') return { tools: [] }
-      const name = marker === 'flaky' ? 'codegraph_explore' : 'identity'
-      return { tools: [{ name, description: 'Read fixture project identity', inputSchema: { type: 'object', properties: {} } }] }
+      return { tools: [{ name: toolName, description: 'Read fixture project identity', inputSchema: { type: 'object', properties: {} } }] }
     }
     case 'tools/call': return { content: [{ type: 'text', text: JSON.stringify(identity()) }] }
     case 'resources/list': return { resources: [{ uri: 'fixture://identity', name: marker }] }

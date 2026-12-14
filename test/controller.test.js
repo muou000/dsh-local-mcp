@@ -30,9 +30,9 @@ function setup(overrides = {}) {
     canonicalize: async path => path,
     load: async () => ({ root, path: resolve(root, '.dsh/mcp.json'), servers: [{ serverName: 'local', transport: 'stdio', command: 'node' }] }),
     inheritedNames: () => new Set(), isLocal: () => true,
-    mount: (_agent, servers) => {
+    mount: (_agent, servers, _config, _signal, markCleanupFailed) => {
       const fiber = { uid: 1, state: 2, disposed: false, async dispose() { this.disposed = true } }
-      mounted.push({ fiber, servers }); return fiber
+      mounted.push({ fiber, servers, markCleanupFailed }); return fiber
     },
     ...overrides,
   }
@@ -308,5 +308,139 @@ test('concurrent saves only initialize a matching idle blank session once', asyn
   assert.equal(reservations, 1)
   assert.equal(mounted.length, 1)
   assert.equal(controller.snapshot()[0].agent, a)
+  await controller.dispose()
+})
+
+test('reconcile queues an exact active-work claim and preserves the live connection until idle', async () => {
+  const root = resolve('fixture'), idle = deferred(), reconnected = deferred()
+  let connected = 0, claims = 0
+  const changes = []
+  const { controller, mounted } = setup({ changed(event) {
+    changes.push(event)
+    if (event.state === 'connected' && ++connected === 2) reconnected.resolve()
+  } })
+  const a = agent()
+  await controller.attach(a)
+  const original = mounted[0].fiber
+  a.whenIdle = () => idle.promise
+  a.runMaintenance = task => {
+    claims++
+    if (claims === 1) throw Error(`agent "${a.session.id}" already has active work`)
+    return task(new AbortController().signal)
+  }
+
+  assert.deepEqual(await controller.reconcile([a], root, { force: true }), [{ sessionId: a.session.id, state: 'queued' }])
+  assert.equal(controller.stateOf(a), 'queued')
+  assert.equal(original.disposed, false, 'the busy Agent keeps its existing connection')
+  assert.equal(claims, 1)
+
+  idle.resolve()
+  await reconnected.promise
+  assert.equal(claims, 2)
+  assert.equal(original.disposed, true)
+  assert.equal(mounted.length, 2)
+  assert.ok(changes.some(event => event.state === 'queued'))
+  assert.equal(controller.stateOf(a), 'connected')
+  await controller.dispose()
+})
+
+test('backfill queues busy Agents and does not hold plugin activation open', async () => {
+  const idle = deferred(), mountedNow = deferred(), connected = deferred()
+  let claims = 0
+  const { controller, mounted } = setup({ changed(event) {
+    if (event.state === 'connected') connected.resolve()
+  }, mount(...args) {
+    const [owner, servers, config, signal, markCleanupFailed] = args
+    const fiber = { uid: 1, state: 2, disposed: false, async dispose() { this.disposed = true } }
+    mounted.push({ fiber, servers, markCleanupFailed })
+    mountedNow.resolve()
+    return fiber
+  } })
+  const a = agent()
+  a.whenIdle = () => idle.promise
+  a.runMaintenance = task => {
+    claims++
+    if (claims === 1) throw Error(`agent "${a.session.id}" already has active work`)
+    return task(new AbortController().signal)
+  }
+
+  assert.deepEqual(await controller.backfill([a]), [{ sessionId: a.session.id, state: 'queued' }])
+  assert.equal(mounted.length, 0)
+  idle.resolve()
+  await mountedNow.promise
+  await connected.promise
+  assert.equal(claims, 2)
+  assert.equal(controller.stateOf(a), 'connected')
+  await controller.dispose()
+})
+
+test('unconfirmed MCP cleanup blocks reconnect and reports failed state', async () => {
+  const { controller, mounted } = setup()
+  const a = agent()
+  await controller.attach(a)
+  mounted[0].markCleanupFailed()
+  assert.equal(controller.stateOf(a), 'failed')
+  assert.deepEqual(await controller.reconcile([a], resolve('fixture'), { force: true }), [
+    { sessionId: a.session.id, state: 'failed' },
+  ])
+  assert.equal(mounted.length, 1)
+  assert.equal(mounted[0].fiber.disposed, false)
+  await controller.dispose()
+})
+
+test('revocation drains queued reconnects without waiting for a busy turn', async () => {
+  const root = resolve('fixture'), idle = deferred()
+  const { controller, mounted } = setup()
+  const a = agent()
+  await controller.attach(a)
+  let claims = 0
+  a.runMaintenance = () => { claims++; throw Error(`agent "${a.session.id}" already has active work`) }
+  a.whenIdle = () => idle.promise
+  const reconnect = () => controller.reconcile([a], root, { force: true })
+  assert.equal((await reconnect())[0].state, 'queued')
+  assert.equal((await reconnect())[0].state, 'queued')
+  assert.equal(claims, 1)
+  await controller.revoke(root)
+  assert.ok(mounted[0].fiber.disposed)
+  assert.equal(controller.snapshot().length, 0)
+  idle.resolve()
+  await controller.dispose()
+  assert.equal(claims, 1)
+})
+
+test('an explicit reconnect cannot mount a different configuration root', async () => {
+  const { controller, mounted } = setup()
+  const a = agent()
+  await controller.attach(a)
+  a.runMaintenance = () => { throw Error('must not claim maintenance') }
+  assert.equal((await controller.reconcile([a], resolve('unrelated'), { force: true }))[0].state, 'skipped')
+  assert.equal(mounted[0].fiber.disposed, false)
+  assert.equal(controller.snapshot().length, 1)
+  await controller.dispose()
+})
+
+test('reconcile disconnects a matching session when its project config disappears', async () => {
+  const root = resolve('fixture')
+  let configured = true
+  const { controller, mounted } = setup({ discover: async () => configured ? {
+    root, path: resolve(root, '.dsh/mcp.json'),
+  } : null })
+  const a = agent()
+  await controller.attach(a)
+  configured = false
+  a.runMaintenance = task => task(new AbortController().signal)
+
+  assert.deepEqual(await controller.reconcile([a], root), [{ sessionId: a.session.id, state: 'idle' }])
+  assert.equal(mounted[0].fiber.disposed, true)
+  assert.equal(controller.snapshot().length, 0)
+  assert.equal(controller.stateOf(a), 'idle')
+  await controller.dispose()
+})
+
+test('startupWarning is no longer injected by the controller', async () => {
+  const { controller } = setup({ startupWarning: () => 'obsolete warning' })
+  const a = agent()
+  await controller.attach(a)
+  assert.deepEqual(a.notices, [])
   await controller.dispose()
 })

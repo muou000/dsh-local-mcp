@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
-import { ConfigError, MAX_CONFIG_BYTES, SERVER_NAME, discoverConfig, parseConfigDocument, readConfigText, validateConfigDocument } from './config.js'
+import { ConfigError, MAX_CONFIG_BYTES, SERVER_NAME, discoverConfig, parseConfigDocument, readConfigText, resolveServer, validateConfigDocument } from './config.js'
 
 const own = (value, key) => Object.hasOwn(value, key)
 const rows = document => Object.entries(document.mcpServers).map(([name, config]) => ({ name, config }))
@@ -73,8 +73,63 @@ export class McpManagement {
       workspaceId, workspaceName: location.workspace.title, root: location.root, path: location.path,
       exists: stored.exists, revision: stored.revision, trusted: await this.deps.isTrusted(location.root), writable: true,
       servers: rows(stored.document), inherited, globalNames: this.deps.globalNames(),
-      connections: this.deps.connections(location.root),
+      ...this.status(location.root),
     }
+  }
+
+  status(root) {
+    const value = { sessions: this.deps.sessions?.(root) ?? [], connections: this.deps.connections(root) }
+    return { ...value, statusRevision: revision(JSON.stringify(value)) }
+  }
+
+  async watchConnections(request, signal) {
+    fields(request, ['workspaceId', 'statusRevision'])
+    if (typeof request.statusRevision !== 'string') fail('bad-request', '缺少连接状态版本。')
+    const { root } = await this.workspace(request.workspaceId, signal)
+    const until = Date.now() + 20000
+    // The snapshot and waiter registration share one synchronous turn. Other
+    // workspaces can wake us, but their changes are never sent to this view.
+    for (;;) {
+      signal?.throwIfAborted()
+      const current = this.status(root)
+      const remaining = until - Date.now()
+      if (current.statusRevision !== request.statusRevision || remaining <= 0) return current
+      await this.deps.waitForChange(signal, remaining)
+    }
+  }
+
+  async trustedDocument(request, signal) {
+    const location = await this.workspace(request.workspaceId, signal)
+    const stored = await this.localDocument(location)
+    if (request.revision !== stored.revision) fail('conflict', '配置已变化，请刷新后重试。')
+    if (!stored.exists || !await this.deps.isTrusted(location.root)) fail('untrusted', '请先在管理界面信任含有本地配置的工作区。')
+    signal?.throwIfAborted()
+    return { ...location, servers: stored.document.mcpServers }
+  }
+
+  async probeServer(request, signal) {
+    fields(request, ['workspaceId', 'name', 'revision']); serverName(request.name)
+    const { root, path, servers } = await this.trustedDocument(request, signal)
+    if (!own(servers, request.name)) fail('not-found', '服务已被移除，请刷新后重试。')
+    const server = resolveServer(request.name, servers[request.name], root, path)
+    const result = await this.deps.probe(root, server, signal)
+    // Never forward transport exceptions, URLs, server instructions or cleanup diagnostics.
+    return {
+      ok: result.ok, durationMs: result.durationMs, closeConfirmed: result.closeConfirmed,
+      cleanupFailed: !result.closeConfirmed || Boolean(result.cleanupError),
+      ...(result.ok ? { toolNames: result.toolNames, truncated: result.truncated } : { stage: result.stage }),
+    }
+  }
+
+  async reconnect(request, signal) {
+    fields(request, ['workspaceId', 'sessionId', 'revision'])
+    const { sessionId } = request
+    if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId)) fail('bad-request', '请选择有效会话。')
+    const { root } = await this.trustedDocument(request, signal)
+    if (sessionId && !this.deps.sessions(root).some(row => row.sessionId === sessionId)) {
+      fail('session-not-found', '该会话不在此工作区或已关闭，请刷新后重试。')
+    }
+    return { results: await this.deps.reconcile(root, { sessionId, force: true }) }
   }
 
   async mutateWorkspace(request, change, signal) {
@@ -101,7 +156,7 @@ export class McpManagement {
       signal?.throwIfAborted()
       await this.deps.writeFileAtomic(location.path, text, { mode: 0o600 })
     }, { signal })
-    if (await this.deps.isTrusted(location.root)) await this.deps.prepareBlank?.(location.root)
+    if (await this.deps.isTrusted(location.root)) await this.deps.reconcile?.(location.root)
     return this.getWorkspace(request.workspaceId, signal)
   }
 
@@ -146,7 +201,7 @@ export class McpManagement {
     signal?.throwIfAborted()
     await this.deps.saveTrust(location.root, request.trusted)
     if (!request.trusted) await this.deps.revoke(location.root)
-    else await this.deps.prepareBlank?.(location.root)
+    else await this.deps.reconcile?.(location.root)
     return this.getWorkspace(request.workspaceId, signal)
   }
 }

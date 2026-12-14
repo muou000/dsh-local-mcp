@@ -3,13 +3,14 @@ import { createRequire } from 'node:module'
 import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'node:http'
 
 if (!process.versions.electron || !process.env.DSH_INSTALL_DIR) throw Error('Run with the installed DSH Electron runtime and ELECTRON_RUN_AS_NODE=1.')
 const require = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
 const { Context } = require('@deepseek-ai/cordis')
 const { createScope } = require('@deepseek-ai/dsh-scope')
+const { NativeToolRegistry, ToolStep } = require('@deepseek-ai/dsh-tools/pipeline')
 const { disposeFiber } = await import('../controller.js')
 const installation = process.env.DSH_INSTALL_DIR
 delete process.env.DSH_INSTALL_DIR
@@ -17,17 +18,31 @@ let Plugin
 try { Plugin = await import('../index.js') }
 finally { process.env.DSH_INSTALL_DIR = installation }
 const McpClient = require('@deepseek-ai/dsh-mcp-client')
+const { PtcToolRegistry } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-tool-registry-ptc')).href)
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'mcp-server.mjs')
 const directory = await realpath(await mkdtemp(join(tmpdir(), 'dsh-project-mcp-integration-')))
 const root = new Context()
 const scopes = []
 const notices = []
-root.provide('agents', {})
+const agents = new Set()
+root.provide('agents', { list: () => [...agents], turnBoundaryOf: () => ({ lastTurn: 0 }) })
 root.provide('sessionProjections', {
   async register() {
     return { stateOf: () => ({ sections: [], complete: false, needsRebuild: false }), async dispose() {} }
   },
 })
+const assemblyOnlyRuntime = Object.freeze({
+  language: 'typescript', programFormat: 'function-body', executionInstructions: 'Assembly-only test runtime.',
+  resolve() { throw new Error('The integration test must not execute PTC code.') },
+  run() { throw new Error('The integration test must not execute PTC code.') },
+})
+async function installPtcRoot(ctx, { agent }) {
+  agent.ptcRegistry = new PtcToolRegistry(ctx, { name: 'run_code', runtime: assemblyOnlyRuntime, host: 'bound' })
+  agent.unmountPtcRoot = agent.ptcRegistry.mountRoot()
+}
+installPtcRoot.inject = ['tools', 'systemPrompt']
+function installNativeRoot(ctx) { ctx.tools.setRoot(new NativeToolRegistry()) }
+installNativeRoot.inject = ['tools']
 const deadline = setTimeout(() => { console.error('Integration test deadline exceeded'); process.exit(1) }, 45000)
 let plugin
 let http
@@ -64,12 +79,15 @@ try {
   await root.plugin(require('@deepseek-ai/dsh-tool-registry-native'))
   await root.plugin(require('@deepseek-ai/dsh-mcp-resources').default)
   await root.plugin(require('@deepseek-ai/dsh-fs-local').default)
-  const projects = await Promise.all(['a', 'b', 'conflict', 'broken', 'http', 'retry', 'empty'].map(async name => {
+  const projects = await Promise.all(['a', 'b', 'conflict', 'broken', 'http', 'retry', 'empty', 'ptc'].map(async name => {
     const project = join(directory, name)
     await mkdir(join(project, '.dsh'), { recursive: true })
     return project
   }))
-  const server = marker => ({ transport: 'stdio', command: process.execPath, args: [fixtures], env: { ELECTRON_RUN_AS_NODE: '1', MCP_FIXTURE_MARKER: marker } })
+  const server = (marker, toolName) => ({
+    transport: 'stdio', command: process.execPath, args: [fixtures],
+    env: { ELECTRON_RUN_AS_NODE: '1', MCP_FIXTURE_MARKER: marker, ...(toolName ? { MCP_FIXTURE_TOOL: toolName } : {}) },
+  })
   async function save(project, servers) { await writeFile(join(project, '.dsh', 'mcp.json'), JSON.stringify({ mcpServers: servers })) }
   await save(projects[0], { same: server('a') })
   await save(projects[1], { same: server('b') })
@@ -77,18 +95,29 @@ try {
   await save(projects[3], { good: server('rollback'), bad: { transport: 'stdio', command: join(directory, 'missing-executable') } })
   await save(projects[4], { network: { transport: 'streamable-http', url: `http://127.0.0.1:${http.address().port}/mcp`, headers: { Authorization: 'Bearer ${env:DSH_LOCAL_MCP_TEST_TOKEN}' } } })
   await save(projects[5], { codegraph: server('flaky'), other: server('other') })
-  await save(projects[6], { codegraph: server('resources-only'), docs: server('resources-only'), other: server('other') })
+  await save(projects[6], { codegraph: server('resources-only'), docs: server('resources-only') })
+  await save(projects[7], { codegraph: server('ptc-codegraph', 'codegraph_explore'), same: server('ptc-a') })
   const globalFiber = root.plugin(McpClient, { ...server('global'), serverName: 'global', cwd: directory, startupTimeoutMs: 5000, failOnStartupError: true })
   await globalFiber
   plugin = root.plugin(Plugin, { trustedRoots: projects, startupTimeoutMs: 5000, closeTimeoutMs: 1000 })
   await plugin
   assert.equal(plugin.state, 2)
-  async function createAgent(project, signal) {
+  async function createAgent(project, signal, { ptc = false } = {}) {
     const a = { session: { id: crypto.randomUUID(), header: { cwd: project } }, inject(message) {
       assert.equal(message.role, 'user')
       notices.push({ agent: this, text: message.content[0].text })
     } }
+    agents.add(a)
     const scope = createScope(root, a); scopes.push(scope); a.ctx = scope.ctx
+    if (ptc) {
+      await scope.ctx.plugin(installPtcRoot, { agent: a })
+      a.switchToNative = async () => {
+        const unmount = a.unmountPtcRoot
+        a.unmountPtcRoot = undefined
+        if (unmount) await unmount()
+        await a.ctx.plugin(installNativeRoot)
+      }
+    }
     await root.serial('agent/created', { agent: a, source: 'startup', signal })
     return a
   }
@@ -148,15 +177,44 @@ try {
   assert.equal(notices.some(n => n.agent === retry), false)
   assert.equal((await identity(retry, 'other')).marker, 'other')
   const empty = await createAgent(projects[6])
-  assert.equal((await identity(empty, 'other')).marker, 'other')
   assert.equal(root.tools.get(explore, empty), undefined)
+  assert.equal(root.tools.get('mcp__codegraph__identity', empty), undefined)
+  assert.equal(root.tools.get('mcp__docs__identity', empty), undefined)
   const fallback = await root.systemPrompt.assemble({ scope: empty })
   assert.ok(fallback.sections.some(section => section.text.includes(`${explore} is unavailable`)))
   assert.ok(!fallback.sections.some(section => section.text.includes(`Prefer ${explore}`)))
   const warnings = notices.filter(n => n.agent === empty)
-  assert.equal(warnings.length, 1)
-  assert.match(warnings[0].text, /codegraph_explore/)
-  assert.doesNotMatch(warnings[0].text, /docs/)
+  assert.equal(warnings.length, 0, 'a missing CodeGraph tool is prompt guidance, not a persistent inbox message')
+  assert.ok(!fallback.sections.some(section => section.text.includes('Prefer mcp__codegraph__codegraph_explore')))
+  const ptc = await createAgent(projects[7], undefined, { ptc: true })
+  const runCode = root.tools.get('run_code', ptc)
+  assert.ok(runCode, 'the real PTC registry should expose its program entry')
+  assert.equal(root.tools.get(explore, ptc), undefined, 'PTC exposes project tools as bindings, not direct declarations')
+  assert.ok(ptc.ptcRegistry.bindings(ptc).some(tool => tool.name === explore), 'PTC should bind the project CodeGraph tool')
+  assert.ok(ptc.ptcRegistry.bindings(ptc).some(tool => tool.name === 'mcp__same__identity'))
+  const ptcStep = ToolStep.capture(root.tools, ptc)
+  assert.deepEqual(ptcStep.declarations.map(tool => tool.name), ['run_code'])
+  const ptcFirst = await root.systemPrompt.assemble({ scope: ptc, toolStep: ptcStep })
+  assert.ok(ptcFirst.tools.some(tool => tool.name === 'run_code'))
+  assert.ok(ptcFirst.sections.some(section => section.name === 'tools:sdk' && section.text.includes('codegraph_explore')))
+  assert.ok(!ptcFirst.sections.some(section => section.text.includes(`${explore} is unavailable`)))
+  assert.equal(notices.some(n => n.agent === ptc && /codegraph_explore/.test(n.text)), false, 'PTC must not persist a misleading CodeGraph warning')
+  await ptc.switchToNative()
+  const nativeFirst = await root.systemPrompt.assemble({ scope: ptc })
+  assert.ok(nativeFirst.tools.some(tool => tool.name === explore), 'the first native request must declare CodeGraph after switching roots')
+  assert.ok(nativeFirst.sections.some(section => section.text.includes(`Prefer ${explore}`)))
+  assert.equal(notices.some(n => n.agent === ptc), false)
+  const switchedCodegraph = root.tools.get(explore, ptc)
+  assert.ok(switchedCodegraph)
+  const switchedResult = await switchedCodegraph.execute({}, { agent: ptc, signal: AbortSignal.timeout(5000) })
+  assert.equal(JSON.parse(switchedResult.content[0].text).marker, 'ptc-codegraph')
+  const ptcSame = await identity(ptc)
+  const nativeSame = await identity(b)
+  assert.equal(ptcSame.marker, 'ptc-a')
+  assert.equal(nativeSame.marker, 'b')
+  assert.notEqual(ptcSame.pid, nativeSame.pid, 'same-named tools must remain isolated across PTC-to-native switching')
+  assert.equal(ptcSame.cwd, projects[7])
+  assert.equal(nativeSame.cwd, projects[1])
   await disposeFiber(plugin)
   assert.equal(root.tools.get(explore, retry), undefined)
   assert.ok(!(await root.systemPrompt.assemble({ scope: retry })).sections.some(s => s.text.includes(explore)))
@@ -166,7 +224,7 @@ try {
   const finalPrompt = await root.systemPrompt.assemble({ scope: b })
   assert.ok(!finalPrompt.sections.some(s => s.text.includes('Workspace fixture: b')))
   assert.throws(() => process.kill(ib.pid, 0), /ESRCH|not found/i)
-  console.log('PASS: real DSH MCP startup, independent same-name tools/cwd/processes, scoped resources and instructions, child/resume composition, collision refusal, startup retry and rollback, CodeGraph first-step availability and fallback, Agent disposal, plugin unload and process cleanup.')
+  console.log('PASS: real DSH MCP startup, PTC-to-native CodeGraph availability and same-name isolation, prompt-only fallback, scoped resources and instructions, child/resume composition, collision refusal, startup retry and rollback, Agent disposal, plugin unload and process cleanup.')
 } finally {
   if (plugin) await disposeFiber(plugin)
   await Promise.all(scopes.map(scope => scope.dispose()))

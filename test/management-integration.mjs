@@ -15,8 +15,8 @@ const temporary = await realpath(await mkdtemp(join(tmpdir(), 'dsh-mcp-ui-integr
 const workspaceRoot = join(temporary, 'workspace')
 await mkdir(workspaceRoot); await mkdir(join(workspaceRoot, '.git'))
 const workspace = { id: 'ui-workspace', title: 'UI integration workspace', path: workspaceRoot, sessionIds: [] }
-const host = new Context(), client = new Context(), scopes = []
-host.provide('agents', { currentInitiator: () => undefined, list: () => [], turnBoundaryOf: session => ({ lastTurn: session.lastTurn }) })
+const host = new Context(), client = new Context(), scopes = [], agents = []
+host.provide('agents', { currentInitiator: () => undefined, list: () => [...agents], turnBoundaryOf: session => ({ lastTurn: session.lastTurn }) })
 host.provide('sessionProjections', {
   async register() {
     return { stateOf: () => ({ sections: [], complete: false, needsRebuild: false }), async dispose() {} }
@@ -55,6 +55,7 @@ try {
   installConnection(client, { transport: { ownsHost: true, fetch: (path, init) => dispatch.fetch(new Request(new URL(String(path), 'http://dsh.internal/'), init), host.connection.browserPeer) } })
   async function call(method, payload) {
     const result = await client.connection.rpc.call('/api', `dsh-local-mcp/manage/${method}`, payload, AbortSignal.timeout(10000))
+      .catch(cause => { throw Error(`RPC ${method} failed`, { cause }) })
     if (!result.ok) throw Object.assign(Error(result.error.message), { code: result.error.code })
     return result.value
   }
@@ -63,7 +64,7 @@ try {
   const removed = await dispatch.fetch(new Request('http://dsh.internal/api/dsh-local-mcp/manage/getGlobal', { method: 'POST' }), host.connection.browserPeer)
   assert.equal(removed.status, 404, 'the old global route must not exist while the plugin is active')
   assert.equal(Object.hasOwn(tool.parameters.properties, 'scope'), false)
-  assert.deepEqual(tool.parameters.required, ['action', 'workspaceId'])
+  assert.deepEqual(tool.parameters.required, ['action'])
   async function openEmptyAgent() {
     const agent = {
       session: { id: crypto.randomUUID(), header: { cwd: workspaceRoot }, lastTurn: 0 },
@@ -71,6 +72,7 @@ try {
       runMaintenance(task) { return task(new AbortController().signal) },
     }
     const scope = createScope(host, agent); agent.ctx = scope.ctx; scopes.push(scope)
+    agents.push(agent)
     await host.serial('agent/created', { agent, source: 'startup' })
     return agent
   }
@@ -83,6 +85,7 @@ try {
   assert.equal((await call('getWorkspace', { workspaceId: workspace.id })).exists, false)
   let view = await call('upsertServer', { workspaceId: workspace.id, name: 'project', config: server, revision: initial.revision })
   assert.equal(view.servers[0].name, 'project')
+  await assert.rejects(call('probeServer', { workspaceId: workspace.id, name: 'project', revision: view.revision }), { code: 'project-mcp/untrusted' })
   assert.equal(host.tools.get('mcp__project__identity', blank), undefined, 'saving does not grant trust')
   assert.equal(JSON.parse(await readFile(view.path, 'utf8')).mcpServers.project.command, process.execPath)
   await assert.rejects(call('removeServer', { workspaceId: workspace.id, name: 'project', revision: initial.revision }), { code: 'project-mcp/conflict' })
@@ -92,7 +95,48 @@ try {
   assert.ok(host.tools.get('mcp__project__identity', blank), 'a blank Agent must pick up newly trusted configuration before its first turn')
   assert.deepEqual(blank.notices, [])
   assert.equal(view.connections.find(row => row.sessionId === blank.session.id).toolCount, 1)
-  assert.equal(host.tools.get('mcp__project__identity', active), undefined, 'never change a conversation already in progress')
+  assert.ok(host.tools.get('mcp__project__identity', active), 'trust backfills an idle Agent that already has history')
+  assert.equal(view.sessions.length, 2)
+  const identity = 'mcp__project__identity'
+  const initialDefinition = host.tools.get(identity, active)
+  const blankDefinition = host.tools.get(identity, blank)
+  const activeRow = view.connections.find(row => row.sessionId === active.session.id)
+  assert.deepEqual(activeRow.tools, [identity]); assert.equal(activeRow.visibility, 'direct')
+  const exec = { agent: active, signal: AbortSignal.timeout(35000) }
+  const current = await tool.execute({ action: 'read' }, exec)
+  assert.equal(current.workspaceId, workspace.id)
+  assert.equal(current.currentSessionId, active.session.id)
+  assert.equal((await tool.execute({ action: 'read', workspaceId: workspaceRoot }, exec)).workspaceId, workspace.id)
+  const probe = await call('probeServer', { workspaceId: workspace.id, name: 'project', revision: view.revision })
+  assert.ok(probe.ok); assert.deepEqual(probe.toolNames, ['identity']); assert.ok(probe.closeConfirmed)
+  assert.deepEqual((await tool.execute({ action: 'probe', name: 'project', revision: view.revision }, exec)).toolNames, probe.toolNames)
+  assert.equal(host.tools.get(identity, active), initialDefinition, 'testing never replaces the live instance')
+  await assert.rejects(call('reconnect', { workspaceId: workspace.id, sessionId: 'foreign', revision: view.revision }), { code: 'project-mcp/session-not-found' })
+  const reloaded = await call('reconnect', { workspaceId: workspace.id, sessionId: active.session.id, revision: view.revision })
+  assert.equal(reloaded.results.length, 1); assert.equal(reloaded.results[0].state, 'connected')
+  assert.notEqual(host.tools.get(identity, active), initialDefinition)
+  assert.equal(host.tools.get(identity, blank), blankDefinition)
+  const all = await tool.execute({ action: 'reconnect', revision: view.revision }, exec)
+  assert.equal(all.results.length, 2); assert.ok(all.results.every(r => r.state === 'connected'))
+  assert.notEqual(host.tools.get(identity, blank), blankDefinition)
+  // A tool call that reconnects its own busy Agent cannot wait for that turn to end.
+  const idle = Promise.withResolvers(), reconnected = Promise.withResolvers()
+  const original = active.runMaintenance, prior = host.tools.get(identity, active)
+  let inTurn = true
+  active.whenIdle = () => idle.promise
+  active.runMaintenance = task => {
+    if (inTurn) throw Error(`agent "${active.session.id}" already has active work`)
+    return original(task).then(state => { reconnected.resolve(state); return state })
+  }
+  const queued = await tool.execute({ action: 'reconnect', sessionId: 'current', revision: view.revision }, exec)
+  assert.equal(queued.results.length, 1)
+  assert.equal(queued.results[0].sessionId, active.session.id)
+  assert.equal(queued.results[0].state, 'queued')
+  assert.equal(host.tools.get(identity, active), prior, 'in-flight tools remain registered')
+  inTurn = false; idle.resolve()
+  assert.equal(await reconnected.promise, 'connected')
+  assert.notEqual(host.tools.get(identity, active), prior)
+  active.runMaintenance = original
   const agent = { session: { id: crypto.randomUUID(), header: { cwd: workspaceRoot } }, inject(message) { assert.equal(message.role, 'user') } }
   const scope = createScope(host, agent); agent.ctx = scope.ctx; scopes.push(scope)
   await host.serial('agent/created', { agent, source: 'startup' })
@@ -102,13 +146,18 @@ try {
   const projected = await tool.execute({ action: 'read', workspaceId: workspace.id }, { agent, signal: AbortSignal.timeout(10000) })
   assert.equal(projected.servers[0].config.env.MCP_FIXTURE_MARKER, '[redacted]')
   policyMode = 'read-only'
+  await assert.rejects(tool.execute({ action: 'probe', name: 'project', revision: view.revision }, exec), /只读/)
+  await assert.rejects(tool.execute({ action: 'reconnect', revision: view.revision }, exec), /只读/)
   await assert.rejects(tool.execute({ action: 'remove', workspaceId: workspace.id, name: 'project', revision: view.revision }, { agent, signal: AbortSignal.timeout(10000) }), /只读/)
   policyMode = 'workspace-write'
   // The tool and GUI route both mutate the same file/revisioned service.
   view = await tool.execute({ action: 'set_enabled', workspaceId: workspace.id, name: 'project', enabled: false, revision: view.revision }, { agent, signal: AbortSignal.timeout(10000) })
   assert.equal((await call('getWorkspace', { workspaceId: workspace.id })).servers[0].config.enabled, false)
   await assert.rejects(tool.execute({ action: 'setTrusted', workspaceId: workspace.id }, { agent, signal: AbortSignal.timeout(10000) }), /不支持/)
+  const beforeRevocation = view.statusRevision
+  const watching = call('watchConnections', { workspaceId: workspace.id, statusRevision: beforeRevocation })
   view = await call('setTrusted', { workspaceId: workspace.id, trusted: false })
+  assert.notEqual((await watching).statusRevision, beforeRevocation, 'revocation wakes the status watcher')
   assert.equal(view.trusted, false); assert.equal(view.connections.length, 0)
   assert.equal(host.tools.get('mcp__project__identity', agent), undefined)
   assert.equal(host.tools.get('mcp__project__identity', blank), undefined)
@@ -116,7 +165,15 @@ try {
   assert.equal(view.connections.length, 0, 'disabled servers stay disabled after re-granting trust')
   view = await call('setEnabled', { workspaceId: workspace.id, name: 'project', enabled: true, revision: view.revision })
   assert.ok(host.tools.get('mcp__project__identity', blank), 'a trusted save may prepare a blank Agent again')
-  assert.equal(host.tools.get('mcp__project__identity', active), undefined)
+  assert.ok(host.tools.get('mcp__project__identity', active))
+  view = await call('removeServer', { workspaceId: workspace.id, name: 'project', revision: view.revision })
+  assert.equal(view.servers.length, 0)
+  assert.ok(host.tools.get(identity, active), 'editing alone preserves existing connections')
+  const emptied = await call('reconnect', { workspaceId: workspace.id, revision: view.revision })
+  assert.equal(emptied.results.length, 2)
+  assert.ok(emptied.results.every(result => result.state === 'idle'))
+  assert.equal(host.tools.get(identity, active), undefined)
+  assert.equal(host.tools.get(identity, blank), undefined)
   await call('setTrusted', { workspaceId: workspace.id, trusted: false })
 
   const foreign = host.connection.createPeer({ principal: { kind: 'integration-guest' } })
@@ -127,7 +184,7 @@ try {
   assert.equal(host.tools.get('project_mcp_manage'), undefined)
   const gone = await dispatch.fetch(new Request('http://dsh.internal/api/dsh-local-mcp/manage/getWorkspace', { method: 'POST' }), host.connection.browserPeer)
   assert.equal(gone.status, 404)
-  console.log('PASS: real Connection client/owner RPC, native Tools output, workspace CRUD/status, atomic persistence, revision conflicts, blank-session setup, revocation and re-grant, tool/UI parity, read-only denial and endpoint teardown. Profile persistence stayed in an isolated test directory.')
+  console.log('PASS: desktop RPC and native tools, trusted probe, session targeting and idle queue, tool ownership, workspace CRUD, revision conflicts, status subscription, revocation, re-grant, read-only denial and teardown.')
 } finally {
   await Promise.all(scopes.map(scope => scope.dispose()))
   await disposeFiber(client.fiber)

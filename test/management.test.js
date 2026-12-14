@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { McpManagement, publicFailure, redactView } from '../management.js'
+import { createStatusUpdates } from '../connection-status.js'
 
 async function fixture(t, overrides = {}) {
   const temporary = await realpath(await mkdtemp(join(tmpdir(), 'dsh-mcp-management-')))
@@ -145,4 +146,65 @@ test('requests reject extra fields and invalid status types', async t => {
   await assert.rejects(service.upsertServer({ workspaceId: 'project-id', name: 'one', config: server, revision: 'missing', trusted: true }), { code: 'project-mcp/bad-request' })
   await assert.rejects(service.removeServer({ scope: 'global', workspaceId: 'project-id', name: 'one', revision: 'missing' }), { code: 'project-mcp/bad-request' })
   await assert.rejects(service.setEnabled({ workspaceId: 'project-id', name: 'one', enabled: 'yes', revision: 'missing' }), { code: 'project-mcp/bad-request' })
+})
+
+test('only trusted, stored entries can be probed, including complete disabled entries', async t => {
+  const probes = []
+  const { service, roots, root } = await fixture(t, {
+    async probe(root, config) {
+      probes.push({ root, config })
+      return { ok: false, stage: 'list', durationMs: 10, closeConfirmed: false, message: 'private', cleanupError: 'private' }
+    },
+  })
+  const workspaceId = 'project-id', name = 'one'
+  const view = await service.upsertServer({ workspaceId, name, config: { ...server, enabled: false }, revision: 'missing' })
+  const request = { workspaceId, name, revision: view.revision }
+  await assert.rejects(service.probeServer(request), { code: 'project-mcp/untrusted' })
+  roots.add(root)
+  await assert.rejects(service.probeServer({ ...request, config: server }), { code: 'project-mcp/bad-request' })
+  await assert.rejects(service.probeServer({ ...request, revision: 'old' }), { code: 'project-mcp/conflict' })
+  await assert.rejects(service.probeServer({ ...request, name: 'missing' }), { code: 'project-mcp/not-found' })
+  assert.deepEqual(await service.probeServer(request), { ok: false, stage: 'list', durationMs: 10, closeConfirmed: false, cleanupFailed: true })
+  assert.deepEqual(probes, [{ root, config: { ...server, cwd: root, serverName: name } }])
+  assert.equal((await service.getWorkspace(workspaceId)).servers[0].config.enabled, false)
+  const disabled = await service.upsertServer({ workspaceId, name: 'off', config: { enabled: false }, revision: view.revision })
+  await assert.rejects(service.probeServer({ ...request, name: 'off', revision: disabled.revision }), { code: 'ERR_MCP_CONFIG' })
+  assert.equal(probes.length, 1)
+})
+
+test('reconnect validates trust, revision and session membership before applying', async t => {
+  const calls = []
+  const { service, root, roots } = await fixture(t, {
+    sessions: () => [{ sessionId: 'local' }],
+    reconcile: async (root, options) => { calls.push({ root, options }); return [{ sessionId: 'local', state: 'queued' }] },
+  })
+  const workspaceId = 'project-id'
+  const { revision } = await service.upsertServer({ workspaceId, name: 'one', config: server, revision: 'missing' })
+  const request = { workspaceId, revision, sessionId: 'local' }
+  await assert.rejects(service.reconnect(request), { code: 'project-mcp/untrusted' })
+  roots.add(root)
+  await assert.rejects(service.reconnect({ ...request, sessionId: '' }), { code: 'project-mcp/bad-request' })
+  await assert.rejects(service.reconnect({ ...request, sessionId: 'foreign' }), { code: 'project-mcp/session-not-found' })
+  await assert.rejects(service.reconnect({ ...request, revision: 'old' }), { code: 'project-mcp/conflict' })
+  assert.deepEqual(await service.reconnect(request), { results: [{ sessionId: 'local', state: 'queued' }] })
+  assert.deepEqual(calls, [{ root, options: { sessionId: 'local', force: true } }])
+})
+
+test('connection subscriptions expose only changes in the selected workspace and respect cancellation', async t => {
+  const updates = createStatusUpdates()
+  const sessions = []
+  const { service } = await fixture(t, { sessions: () => [...sessions], waitForChange: updates.wait })
+  const workspaceId = 'project-id'
+  const { statusRevision } = await service.getWorkspace(workspaceId)
+  const deadline = AbortSignal.timeout(2000)
+  const pending = service.watchConnections({ workspaceId, statusRevision }, deadline)
+  sessions.push({ sessionId: 'new' })
+  updates.changed()
+  const next = await pending
+  assert.deepEqual(next.sessions, sessions); assert.notEqual(next.statusRevision, statusRevision)
+  assert.deepEqual(Object.keys(next).sort(), ['connections', 'sessions', 'statusRevision'])
+  const stop = new AbortController()
+  const waiting = service.watchConnections({ workspaceId, statusRevision: next.statusRevision }, stop.signal)
+  stop.abort()
+  await assert.rejects(waiting, { name: 'AbortError' })
 })
